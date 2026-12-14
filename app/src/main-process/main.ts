@@ -40,6 +40,7 @@ import { createAuthenticatedImageTokenResolver } from './authenticated-image-tok
 import { installAliveOriginFilter } from './alive-origin-filter'
 import { installSameOriginFilter } from './same-origin-filter'
 import * as ipcMain from './ipc-main'
+import { registerFileSystemHandlers } from './ipc-fs'
 import {
   getArchitecture,
   isAppRunningUnderARM64Translation,
@@ -626,6 +627,11 @@ app.on('ready', () => {
       return false
     }
   })
+
+  /**
+   * Filesystem channels for renderer code running without Node integration.
+   */
+  registerFileSystemHandlers()
 
   /**
    * An event sent by the renderer asking for the app's architecture

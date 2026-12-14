@@ -74,6 +74,15 @@ describe('IPC channel contract', () => {
   ] as const
 
   const expectedResponseChannels = [
+    'fs-read-file',
+    'fs-write-file',
+    'fs-readdir',
+    'fs-mkdir',
+    'fs-unlink',
+    'fs-readlink',
+    'fs-symlink',
+    'fs-stat',
+    'fs-rm',
     'get-path',
     'get-app-architecture',
     'get-app-path',

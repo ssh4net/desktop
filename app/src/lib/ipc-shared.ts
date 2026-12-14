@@ -103,7 +103,34 @@ export type RequestChannels = {
  *
  * Return signatures must be promises
  */
+/**
+ * A subset of `fs.Stats` that can cross the IPC boundary. Methods are not
+ * serializable, so boolean predicates travel as values and the renderer-side
+ * shim turns them back into methods.
+ */
+export interface ISerializedStats {
+  readonly size: number
+  readonly mtime: string
+  readonly isDirectory: boolean
+}
+
 export type RequestResponseChannels = {
+  'fs-read-file': (path: string, encoding: 'utf8') => Promise<string>
+  'fs-write-file': (
+    path: string,
+    contents: string,
+    encoding?: 'utf8'
+  ) => Promise<void>
+  'fs-readdir': (path: string) => Promise<string[]>
+  'fs-mkdir': (
+    path: string,
+    options?: { readonly recursive?: boolean }
+  ) => Promise<void>
+  'fs-unlink': (path: string) => Promise<void>
+  'fs-readlink': (path: string) => Promise<string>
+  'fs-symlink': (target: string, path: string) => Promise<void>
+  'fs-stat': (path: string) => Promise<ISerializedStats>
+  'fs-rm': (path: string) => Promise<void>
   'get-path': (path: PathType) => Promise<string>
   'get-app-architecture': () => Promise<Architecture>
   'get-app-path': () => Promise<string>
