@@ -1,6 +1,19 @@
-import { RequestResponseChannels, RequestChannels } from './ipc-shared'
-// eslint-disable-next-line no-restricted-imports
-import { ipcRenderer, IpcRendererEvent } from 'electron'
+import type { IpcChannelListener, IIpcTransport } from './ipc-transport'
+import { electronIpcTransport } from './ipc-transport-electron'
+import type { RequestChannels, RequestResponseChannels } from './ipc-shared'
+
+let transport: IIpcTransport = electronIpcTransport
+
+/**
+ * Replace the transport used by the renderer.
+ *
+ * Electron remains the default. Hosts that do not run inside Chromium can
+ * install their own transport (for example one backed by a Node sidecar)
+ * before any IPC traffic is sent.
+ */
+export function setIpcTransport(nextTransport: IIpcTransport): void {
+  transport = nextTransport
+}
 
 /**
  * Send a message to the main process via channel and expect a result
@@ -11,7 +24,7 @@ export function invoke<T extends keyof RequestResponseChannels>(
   channel: T,
   ...args: Parameters<RequestResponseChannels[T]>
 ): ReturnType<RequestResponseChannels[T]> {
-  return ipcRenderer.invoke(channel, ...args) as any
+  return transport.invoke(channel, ...args)
 }
 
 /**
@@ -22,7 +35,7 @@ export function send<T extends keyof RequestChannels>(
   channel: T,
   ...args: Parameters<RequestChannels[T]>
 ): void {
-  return ipcRenderer.send(channel, ...args) as any
+  return transport.send(channel, ...args)
 }
 
 /**
@@ -34,7 +47,7 @@ export function sendSync<T extends keyof RequestChannels>(
   ...args: Parameters<RequestChannels[T]>
 ): void {
   // eslint-disable-next-line no-sync
-  return ipcRenderer.sendSync(channel, ...args) as any
+  return transport.sendSync(channel, ...args)
 }
 
 /**
@@ -44,12 +57,9 @@ export function sendSync<T extends keyof RequestChannels>(
  */
 export function on<T extends keyof RequestChannels>(
   channel: T,
-  listener: (
-    event: IpcRendererEvent,
-    ...args: Parameters<RequestChannels[T]>
-  ) => void
+  listener: IpcChannelListener<T>
 ) {
-  ipcRenderer.on(channel, listener as any)
+  transport.on(channel, listener)
 }
 
 /**
@@ -59,12 +69,9 @@ export function on<T extends keyof RequestChannels>(
  */
 export function once<T extends keyof RequestChannels>(
   channel: T,
-  listener: (
-    event: IpcRendererEvent,
-    ...args: Parameters<RequestChannels[T]>
-  ) => void
+  listener: IpcChannelListener<T>
 ) {
-  ipcRenderer.once(channel, listener as any)
+  transport.once(channel, listener)
 }
 
 /**
@@ -74,10 +81,7 @@ export function once<T extends keyof RequestChannels>(
  */
 export function removeListener<T extends keyof RequestChannels>(
   channel: T,
-  listener: (
-    event: IpcRendererEvent,
-    ...args: Parameters<RequestChannels[T]>
-  ) => void
+  listener: IpcChannelListener<T>
 ) {
-  ipcRenderer.removeListener(channel, listener as any)
+  transport.removeListener(channel, listener)
 }
