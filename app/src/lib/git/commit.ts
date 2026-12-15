@@ -27,6 +27,12 @@ export async function createCommit(
       string,
       ITextDiff | ILargeTextDiff
     >
+    /**
+     * Route hooks through Desktop's hook proxy so their output can be shown in
+     * the UI. Hosts without hook services (for example a local-only backend)
+     * set this to false and let Git run the repository's hooks directly.
+     */
+    readonly useHookProxy?: boolean
   } & HookCallbackOptions
 ): Promise<string> {
   // Clear the staging area, our diffs reflect the difference between the
@@ -61,14 +67,17 @@ export async function createCommit(
     {
       stdin: message,
       // https://git-scm.com/docs/githooks/2.46.1
-      interceptHooks: [
-        'pre-commit',
-        'prepare-commit-msg',
-        'commit-msg',
-        'post-commit',
-        ...(options?.amend ? ['post-rewrite'] : []),
-        'pre-auto-gc',
-      ],
+      interceptHooks:
+        options?.useHookProxy === false
+          ? undefined
+          : [
+              'pre-commit',
+              'prepare-commit-msg',
+              'commit-msg',
+              'post-commit',
+              ...(options?.amend ? ['post-rewrite'] : []),
+              'pre-auto-gc',
+            ],
       onHookProgress: options?.onHookProgress,
       onHookFailure: options?.onHookFailure,
       onTerminalOutputAvailable: options?.onTerminalOutputAvailable,
