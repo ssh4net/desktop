@@ -1,0 +1,172 @@
+// The sidecar preview window: one repository, its changes, and a commit form.
+
+.sidecar-app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding: var(--spacing-double);
+  color: var(--text-color);
+  background: var(--background-color);
+  font-size: var(--font-size);
+
+  h1 {
+    margin: 0;
+    font-size: var(--font-size-xl);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  h2 {
+    display: flex;
+    align-items: center;
+    margin: 0 0 var(--spacing);
+    font-size: var(--font-size);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  code {
+    font-family: var(--font-family-monospace);
+  }
+}
+
+.sidecar-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: var(--spacing-double);
+}
+
+.sidecar-subtitle {
+  margin: 0;
+  color: var(--text-secondary-color);
+}
+
+.sidecar-repository {
+  padding: var(--spacing) var(--spacing-double);
+  border: var(--base-border);
+  border-radius: var(--border-radius);
+  margin-bottom: var(--spacing-double);
+}
+
+.sidecar-path {
+  overflow: hidden;
+  color: var(--text-secondary-color);
+  font-family: var(--font-family-monospace);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidecar-branch {
+  display: flex;
+  align-items: baseline;
+}
+
+.sidecar-branch-name {
+  font-weight: var(--font-weight-semibold);
+}
+
+.sidecar-note {
+  margin-left: var(--spacing);
+  color: var(--text-secondary-color);
+}
+
+.sidecar-count {
+  padding: 0 var(--spacing-half);
+  border-radius: 10px;
+  margin-left: var(--spacing-half);
+  background: var(--box-alt-background-color);
+  font-size: var(--font-size-sm);
+}
+
+.sidecar-error {
+  padding: var(--spacing) var(--spacing-double);
+  border: 1px solid var(--error-color);
+  border-radius: var(--border-radius);
+  margin: 0 0 var(--spacing-double);
+  color: var(--form-error-text-color);
+}
+
+.sidecar-changes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+
+  form {
+    display: flex;
+    flex-direction: column;
+    margin-top: auto;
+    padding-top: var(--spacing-double);
+  }
+}
+
+.sidecar-file-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0;
+  margin: 0 0 var(--spacing-double);
+  list-style: none;
+
+  li {
+    display: flex;
+    align-items: baseline;
+    padding: var(--spacing-half) 0;
+  }
+}
+
+.sidecar-file-kind {
+  flex-shrink: 0;
+  width: 90px;
+  color: var(--text-secondary-color);
+
+  &.kind-New {
+    color: var(--color-new);
+  }
+
+  &.kind-Deleted {
+    color: var(--color-deleted);
+  }
+
+  &.kind-Modified {
+    color: var(--color-modified);
+  }
+
+  &.kind-Renamed {
+    color: var(--color-renamed);
+  }
+
+  &.kind-Conflicted {
+    color: var(--color-conflicted);
+  }
+}
+
+.sidecar-file-path {
+  overflow: hidden;
+  font-family: var(--font-family-monospace);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidecar-message {
+  min-height: 70px;
+  padding: var(--spacing);
+  border: var(--base-border);
+  border-radius: var(--border-radius);
+  font-family: inherit;
+  font-size: inherit;
+  resize: vertical;
+}
+
+.sidecar-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--spacing);
+
+  button + button {
+    margin-left: var(--spacing);
+  }
+}
+
+.sidecar-message-window {
+  padding: var(--spacing-double);
+  color: var(--text-color);
+}
