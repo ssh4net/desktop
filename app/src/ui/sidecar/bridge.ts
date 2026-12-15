@@ -19,7 +19,7 @@ declare global {
   // eslint-disable-next-line @typescript-eslint/naming-convention
   interface Window {
     /** The host installs this before the bundle runs. */
-    readonly desktopSidecar?: ISidecarBridge
+    desktopSidecar?: ISidecarBridge
   }
 }
 

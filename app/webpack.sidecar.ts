@@ -16,6 +16,14 @@ const config: webpack.Configuration = {
   target: 'web',
   entry: {
     sidecar: path.resolve(__dirname, 'src', 'ui', 'sidecar', 'index'),
+    'dev-bridge': path.resolve(
+      __dirname,
+      'src',
+      'ui',
+      'sidecar',
+      'host',
+      'dev-bridge'
+    ),
   },
   output: {
     filename: '[name].js',
@@ -43,6 +51,13 @@ const config: webpack.Configuration = {
       template: path.join(__dirname, 'static', 'sidecar.html'),
       chunks: ['sidecar'],
       filename: 'index.html',
+    }),
+    // The dev page loads the browser bridge before the renderer; a native host
+    // provides the same global itself and uses index.html.
+    new HtmlWebpackPlugin({
+      template: path.join(__dirname, 'static', 'sidecar-dev.html'),
+      chunks: ['sidecar'],
+      filename: 'dev.html',
     }),
   ],
   infrastructureLogging: { level: 'error' },
