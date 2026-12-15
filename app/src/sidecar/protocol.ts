@@ -70,6 +70,27 @@ export type SidecarResponse =
       readonly error: { readonly message: string; readonly stack?: string }
     }
 
+/** Methods a host can call, in the shape the client needs to type them. */
+export type SidecarMethod =
+  | 'repository.open'
+  | 'repository.status'
+  | 'repository.stage'
+  | 'repository.commit'
+
+/** The parameters a method accepts, derived from the request union. */
+export type SidecarParams<M extends SidecarMethod> = Extract<
+  SidecarRequest,
+  { method: M }
+>['params']
+
+/** The result each method produces. */
+export interface ISidecarMethodResults {
+  'repository.open': IRepositoryInfo
+  'repository.status': IRepositoryStatus
+  'repository.stage': IRepositoryStatus
+  'repository.commit': ICommitResult
+}
+
 /** Runtime check for JSON that crossed the process boundary. */
 export function isSidecarRequest(value: unknown): value is SidecarRequest {
   if (typeof value !== 'object' || value === null) {
