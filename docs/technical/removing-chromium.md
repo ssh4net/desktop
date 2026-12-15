@@ -125,10 +125,20 @@ Build it with `npm run compile:sidecar`, which writes `out/sidecar`. The config
 uses `target: 'web'`, so importing `fs`, `path`, or `electron` fails the build;
 the output is roughly 1 MB including React.
 
-The host still has to provide the sidecar link. For development, a small page
-can wire `window.desktopSidecar` to a WebSocket or to a child process; in a
-Tauri window it becomes a pair of Tauri commands. Until then the page says the
-build has no sidecar host.
+The host still has to provide the sidecar link. In a Tauri window that becomes
+a pair of Tauri commands. For development, `script/sidecar-host.ts` serves the
+bundle, spawns the sidecar, and bridges them over server-sent events (responses)
+and POST (requests); `script/sidecar-dev-server.ts` runs it:
+
+```
+npm run compile:sidecar
+npm run start:sidecar -- /path/to/repository
+```
+
+Then open `http://localhost:5180/`, which redirects to the dev page with that
+repository selected. The dev page loads `dev-bridge.js` before the renderer so
+the link exists when the bundle starts; the production `index.html` expects the
+native host to install the same global itself.
 
 ## Decision
 
