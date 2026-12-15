@@ -74,13 +74,46 @@ This is days of work, not months, and keeps the current architecture.
   transport.
 - `feat: add IPC filesystem channels for a Node-free renderer` — the subset of
   `fs/promises` used by the UI can now cross IPC, with a renderer-side shim.
+- `feat: add a Node sidecar for local repository operations` — a process that
+  reuses the existing Git layer and serves open, status, stage, and commit over
+  newline-delimited JSON.
+- `fix: read the commit SHA for a repository's first commit` — the parser
+  returned `(root-commit)` for a repository's first commit.
+- `feat: add a client for the sidecar protocol` — typed request/response
+  correlation and error propagation over a transport the host supplies.
 
-These are necessary but not sufficient: they remove two dependencies, not the
-Git backend that sits in the renderer.
+These are necessary but not sufficient: the renderer still constructs
+`AppStore` and calls the Git layer directly, so it cannot yet run without Node.
+
+## Sidecar design
+
+- `app/src/sidecar/main.ts` is the process entry point. It installs the globals
+  Webpack normally injects before any module that reads them is loaded, and
+  serves requests one at a time so Git operations cannot interleave.
+- `app/src/sidecar/protocol.ts` defines the request union and the typed result
+  map. `app/src/sidecar/client.ts` is the host-side client; it depends only on a
+  connection interface, so a Tauri command can replace stdio.
+- `app/src/sidecar/git-service.ts` reuses `lib/git` in the local-only
+  environment. The sidecar has no credential store, hook proxy, or account
+  state, so a request cannot trigger a keychain prompt and repository hooks run
+  directly.
+
+Two findings from building the first slice:
+
+- A Git-layer import statically reaches UI modules (`lib/git/core.ts` →
+  `managed-commit-identity` → `models/account` → `lib/api` → `lib/http` →
+  `ui/lib/app-proxy`), which read injectable globals while loading. The sidecar
+  installs those globals; the eventual Rust backend will not need this chain.
+- One model reads `location.href` at module load to detect a locale, so the
+  sidecar provides that single property. It is the remaining DOM assumption
+  reachable from the backend slice.
+
+Partial staging is deliberately unsupported in this slice: staging works on
+whole files until the diff-selection machinery moves behind the boundary.
 
 ## Decision
 
-Pick a path before more code lands:
+Backend extraction (option A) is the chosen path:
 
 - A: commit to backend extraction; start with the API boundary and one
   vertical slice (for example repository status and commit).
