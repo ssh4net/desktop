@@ -111,6 +111,25 @@ Two findings from building the first slice:
 Partial staging is deliberately unsupported in this slice: staging works on
 whole files until the diff-selection machinery moves behind the boundary.
 
+## Vertical slice
+
+`app/src/ui/sidecar/` is the first screen that does not read a global store:
+
+- `repository-session.ts` holds the screen's state (status, busy, error, last
+  commit) and reaches the backend only through a narrow requester interface.
+- `sidecar-app.tsx` subscribes to that session; it has no Git or Node logic.
+- `bridge.ts` adapts a host-provided `window.desktopSidecar` link, and
+  `index.tsx` reads the repository from `?path=`.
+
+Build it with `npm run compile:sidecar`, which writes `out/sidecar`. The config
+uses `target: 'web'`, so importing `fs`, `path`, or `electron` fails the build;
+the output is roughly 1 MB including React.
+
+The host still has to provide the sidecar link. For development, a small page
+can wire `window.desktopSidecar` to a WebSocket or to a child process; in a
+Tauri window it becomes a pair of Tauri commands. Until then the page says the
+build has no sidecar host.
+
 ## Decision
 
 Backend extraction (option A) is the chosen path:
