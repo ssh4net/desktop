@@ -648,5 +648,11 @@ export function gitRebaseArguments() {
  * Returns the SHA of the passed in IGitResult
  */
 export function parseCommitSHA(result: IGitStringResult): string {
-  return result.stdout.split(']')[0].split(' ')[1]
+  // Git prints `[<branch> <sha>] <subject>`, with a marker in parentheses for
+  // some commits (`[main (root-commit) <sha>] ...`), so the SHA is the last
+  // part of the header once those markers are removed.
+  const header = result.stdout.split(']')[0].replace(/\([^)]*\)/g, ' ')
+  const parts = header.trim().split(/\s+/)
+
+  return parts[parts.length - 1]
 }
