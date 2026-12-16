@@ -24,6 +24,14 @@ const config: webpack.Configuration = {
       'host',
       'dev-bridge'
     ),
+    'tauri-bridge': path.resolve(
+      __dirname,
+      'src',
+      'ui',
+      'sidecar',
+      'host',
+      'tauri-bridge'
+    ),
   },
   output: {
     filename: '[name].js',
@@ -58,6 +66,13 @@ const config: webpack.Configuration = {
       template: path.join(__dirname, 'static', 'sidecar-dev.html'),
       chunks: ['sidecar'],
       filename: 'dev.html',
+    }),
+    // The Tauri window loads the bridge that talks to the Rust shell. The
+    // production index.html stays free of any bridge script.
+    new HtmlWebpackPlugin({
+      template: path.join(__dirname, 'static', 'sidecar-tauri.html'),
+      chunks: ['sidecar'],
+      filename: 'tauri.html',
     }),
   ],
   infrastructureLogging: { level: 'error' },

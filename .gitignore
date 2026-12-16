@@ -19,3 +19,7 @@ junit*.xml
 *.swp
 tslint-rules/
 playwright-videos/
+
+# Tauri build output
+src-tauri/target/
+src-tauri/gen/

@@ -16,7 +16,10 @@ require('../../../styles/sidecar.scss')
  */
 function render() {
   const root = document.getElementById('root') ?? document.body
-  const path = readRepositoryPath(window.location.search)
+  const path = readRepositoryPath(
+    window.location.search,
+    window.desktopSidecarPath
+  )
   const bridge = window.desktopSidecar
 
   if (path === null) {

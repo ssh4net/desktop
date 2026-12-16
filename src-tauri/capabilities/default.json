@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window that hosts the sidecar-backed renderer.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

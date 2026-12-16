@@ -15,11 +15,18 @@ export interface ISidecarBridge {
 }
 
 declare global {
-  // The global is named Window by the DOM, not by us.
+  // The globals are named Window by the DOM, not by us.
   // eslint-disable-next-line @typescript-eslint/naming-convention
   interface Window {
     /** The host installs this before the bundle runs. */
     desktopSidecar?: ISidecarBridge
+    /**
+     * Repository a native host was started with.
+     *
+     * A Tauri window cannot rely on `?path=` in its URL, so it injects the
+     * repository here before the page loads.
+     */
+    desktopSidecarPath?: string
   }
 }
 
@@ -41,11 +48,22 @@ export function connectionFromBridge(
 /**
  * Read the repository to open from a query string such as `?path=/src/repo`.
  *
- * Returns null when it is missing, so the entry point can explain what to do
- * instead of failing on an empty path.
+ * A native host may instead pass the repository directly through
+ * `hostPath`. The query string wins when both are present, so the dev host can
+ * keep using it. Returns null when neither provides a path, so the entry point
+ * can explain what to do instead of failing on an empty path.
  */
-export function readRepositoryPath(search: string): string | null {
+export function readRepositoryPath(
+  search: string,
+  hostPath?: string | null
+): string | null {
   const path = new URLSearchParams(search).get('path')
 
-  return path !== null && path.length > 0 ? path : null
+  if (path !== null && path.length > 0) {
+    return path
+  }
+
+  return hostPath !== undefined && hostPath !== null && hostPath.length > 0
+    ? hostPath
+    : null
 }

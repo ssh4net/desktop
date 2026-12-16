@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GitHub Desktop",
+  "version": "0.1.0",
+  "identifier": "com.github.GitHubClient",
+  "build": {
+    "frontendDist": "../out/sidecar",
+    "beforeDevCommand": "npm run compile:sidecar",
+    "beforeBuildCommand": "npm run compile:sidecar"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all"
+  }
+}

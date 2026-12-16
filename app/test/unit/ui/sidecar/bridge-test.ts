@@ -18,6 +18,18 @@ describe('readRepositoryPath', () => {
     assert.equal(readRepositoryPath(''), null)
     assert.equal(readRepositoryPath('?path='), null)
   })
+
+  it('falls back to the path supplied by a native host', () => {
+    assert.equal(readRepositoryPath('', '/home/me/project'), '/home/me/project')
+    assert.equal(readRepositoryPath('', ''), null)
+  })
+
+  it('prefers the query parameter over the host path', () => {
+    assert.equal(
+      readRepositoryPath('?path=%2Ffrom-query', '/from-host'),
+      '/from-query'
+    )
+  })
 })
 
 describe('connectionFromBridge', () => {
