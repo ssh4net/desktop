@@ -1,0 +1,400 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+use crate::process_bridge::{find_in_path, resolve_system_git};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostBootstrapInfo {
+    pub platform: &'static str,
+    pub arch: &'static str,
+    pub release: String,
+    pub eol: &'static str,
+    pub homedir: String,
+    pub tmpdir: String,
+    pub user_data_dir: String,
+    pub app_dir: String,
+    pub cwd: String,
+    pub git_path: String,
+    pub env: HashMap<String, String>,
+    pub argv: Vec<String>,
+}
+
+fn node_platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "darwin"
+    } else if cfg!(target_os = "windows") {
+        "win32"
+    } else {
+        "linux"
+    }
+}
+
+fn node_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "ia32",
+        other => other,
+    }
+}
+
+fn os_release() -> String {
+    #[cfg(unix)]
+    {
+        if let Ok(out) = Command::new("uname").arg("-r").output() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    "0.0.0".to_string()
+}
+
+pub fn user_data_dir() -> PathBuf {
+    let base = dirs::config_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("GitHub Desktop");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn build_bootstrap_info() -> HostBootstrapInfo {
+    let homedir = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .to_string_lossy()
+        .into_owned();
+    let tmpdir = std::env::temp_dir().to_string_lossy().into_owned();
+    let user_data = user_data_dir().to_string_lossy().into_owned();
+    let app_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .to_string_lossy()
+        .into_owned();
+    let cwd = std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .to_string_lossy()
+        .into_owned();
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let argv: Vec<String> = std::env::args().collect();
+
+    HostBootstrapInfo {
+        platform: node_platform(),
+        arch: node_arch(),
+        release: os_release(),
+        eol: if cfg!(windows) { "\r\n" } else { "\n" },
+        homedir,
+        tmpdir,
+        user_data_dir: user_data,
+        app_dir,
+        cwd,
+        git_path: resolve_system_git(),
+        env,
+        argv,
+    }
+}
+
+#[tauri::command]
+pub fn host_get_path(kind: String) -> Result<String, String> {
+    let path = match kind.as_str() {
+        "home" => dirs::home_dir(),
+        "appData" => dirs::config_dir(),
+        "userData" | "sessionData" => Some(user_data_dir()),
+        "temp" => Some(std::env::temp_dir()),
+        "desktop" => dirs::desktop_dir(),
+        "documents" => dirs::document_dir(),
+        "downloads" => dirs::download_dir(),
+        "music" => dirs::audio_dir(),
+        "pictures" => dirs::picture_dir(),
+        "videos" => dirs::video_dir(),
+        "logs" => {
+            let p = user_data_dir().join("logs");
+            let _ = fs::create_dir_all(&p);
+            Some(p)
+        }
+        "crashDumps" => {
+            let p = user_data_dir().join("Crashpad");
+            let _ = fs::create_dir_all(&p);
+            Some(p)
+        }
+        "exe" | "module" => std::env::current_exe().ok(),
+        _ => Some(user_data_dir()),
+    };
+
+    path.map(|p| p.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("Unable to resolve path for '{kind}'"))
+}
+
+#[tauri::command]
+pub fn host_open_external(url: String) -> Result<bool, String> {
+    let status = if cfg!(target_os = "macos") {
+        Command::new("open").arg(&url).status()
+    } else if cfg!(target_os = "windows") {
+        Command::new("cmd").args(["/C", "start", "", &url]).status()
+    } else {
+        Command::new("xdg-open").arg(&url).status()
+    };
+
+    match status {
+        Ok(s) => Ok(s.success()),
+        Err(e) => Err(format!("Failed to open '{url}': {e}")),
+    }
+}
+
+#[tauri::command]
+pub fn host_open_path(path: String) -> Result<String, String> {
+    match host_open_external(path) {
+        Ok(true) => Ok(String::new()),
+        Ok(false) => Ok("Failed to open path".to_string()),
+        Err(e) => Ok(e),
+    }
+}
+
+#[tauri::command]
+pub fn host_show_item_in_folder(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    let dir = if target.is_dir() {
+        target
+    } else {
+        target.parent().map(|p| p.to_path_buf()).unwrap_or(target)
+    };
+
+    if cfg!(target_os = "macos") {
+        let _ = Command::new("open").args(["-R", &path]).spawn();
+    } else if cfg!(target_os = "windows") {
+        let _ = Command::new("explorer")
+            .arg(format!("/select,{path}"))
+            .spawn();
+    } else {
+        let _ = Command::new("xdg-open").arg(dir).spawn();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn host_move_to_trash(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(status) = Command::new("gio").args(["trash", &path]).status() {
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if meta.is_dir() {
+            fs::remove_dir_all(&path).map_err(|e| e.to_string())
+        } else {
+            fs::remove_file(&path).map_err(|e| e.to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn host_clipboard_write(text: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("pbcopy");
+    #[cfg(target_os = "windows")]
+    let mut cmd = Command::new("clip");
+    #[cfg(target_os = "linux")]
+    let mut cmd = if find_in_path("wl-copy").is_some() {
+        Command::new("wl-copy")
+    } else if find_in_path("xclip").is_some() {
+        let mut c = Command::new("xclip");
+        c.args(["-selection", "clipboard"]);
+        c
+    } else {
+        let mut c = Command::new("xsel");
+        c.args(["--clipboard", "--input"]);
+        c
+    };
+
+    if let Ok(mut child) = cmd.stdin(std::process::Stdio::piped()).spawn() {
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        let _ = child.wait();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn host_guid_get() -> Result<String, String> {
+    let guid_file = user_data_dir().join(".guid");
+    match fs::read_to_string(&guid_file) {
+        Ok(s) => Ok(s.trim().to_string()),
+        Err(_) => Ok(String::new()),
+    }
+}
+
+#[tauri::command]
+pub fn host_guid_save(guid: String) -> Result<(), String> {
+    let guid_file = user_data_dir().join(".guid");
+    fs::write(&guid_file, guid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn host_window_action(app: AppHandle, action: String) -> Result<serde_json::Value, String> {
+    let Some(win) = app.get_webview_window("main") else {
+        return Ok(serde_json::Value::Null);
+    };
+
+    match action.as_str() {
+        "minimize" => {
+            let _ = win.minimize();
+            Ok(serde_json::Value::Null)
+        }
+        "maximize" => {
+            let _ = win.maximize();
+            Ok(serde_json::Value::Null)
+        }
+        "unmaximize" => {
+            let _ = win.unmaximize();
+            Ok(serde_json::Value::Null)
+        }
+        "close" => {
+            let _ = win.close();
+            Ok(serde_json::Value::Null)
+        }
+        "focus" => {
+            let _ = win.set_focus();
+            Ok(serde_json::Value::Null)
+        }
+        "is_focused" => Ok(serde_json::Value::Bool(win.is_focused().unwrap_or(true))),
+        "is_maximized" => Ok(serde_json::Value::Bool(win.is_maximized().unwrap_or(false))),
+        "get_state" => {
+            let state = if win.is_fullscreen().unwrap_or(false) {
+                "full-screen"
+            } else if win.is_maximized().unwrap_or(false) {
+                "maximized"
+            } else if win.is_minimized().unwrap_or(false) {
+                "minimized"
+            } else {
+                "normal"
+            };
+            Ok(serde_json::Value::String(state.to_string()))
+        }
+        _ => Ok(serde_json::Value::Null),
+    }
+}
+
+#[tauri::command]
+pub fn host_which(command: String) -> Option<String> {
+    find_in_path(&command).map(|p| p.to_string_lossy().into_owned())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenDialogRequest {
+    pub title: Option<String>,
+    pub default_path: Option<String>,
+    pub directory: Option<bool>,
+}
+
+#[tauri::command]
+pub async fn host_open_dialog(req: OpenDialogRequest) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "linux")]
+        {
+            if find_in_path("zenity").is_some() {
+                let mut cmd = Command::new("zenity");
+                cmd.arg("--file-selection");
+                if req.directory.unwrap_or(false) {
+                    cmd.arg("--directory");
+                }
+                if let Some(title) = req.title {
+                    cmd.arg(format!("--title={title}"));
+                }
+                if let Some(default_path) = req.default_path {
+                    cmd.arg(format!("--filename={default_path}/"));
+                }
+                if let Ok(out) = cmd.output() {
+                    if out.status.success() {
+                        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !p.is_empty() {
+                            return Ok(Some(p));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = req;
+        Ok(None)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn keyring_store_path() -> PathBuf {
+    user_data_dir().join(".credentials.json")
+}
+
+fn read_keyring_map() -> HashMap<String, String> {
+    let path = keyring_store_path();
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_keyring_map(map: &HashMap<String, String>) -> Result<(), String> {
+    let path = keyring_store_path();
+    let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn host_keyring_get(service: String, account: String) -> Option<String> {
+    let map = read_keyring_map();
+    map.get(&format!("{service}\0{account}")).cloned()
+}
+
+#[tauri::command]
+pub fn host_keyring_set(service: String, account: String, password: String) -> Result<(), String> {
+    let mut map = read_keyring_map();
+    map.insert(format!("{service}\0{account}"), password);
+    write_keyring_map(&map)
+}
+
+#[tauri::command]
+pub fn host_keyring_delete(service: String, account: String) -> Result<bool, String> {
+    let mut map = read_keyring_map();
+    let removed = map.remove(&format!("{service}\0{account}")).is_some();
+    write_keyring_map(&map)?;
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn host_log(level: String, message: String) {
+    if std::env::var_os("GITHUB_DESKTOP_TRACE_LOG").is_some() || level == "error" {
+        eprintln!("[renderer:{level}] {message}");
+    }
+}
+
+#[tauri::command]
+pub fn trace_dom(text: String) {
+    eprintln!("window dom: {text}");
+}
+
+#[tauri::command]
+pub fn trace_console(level: String, text: String) {
+    eprintln!("window console.{level}: {text}");
+}

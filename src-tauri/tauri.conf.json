@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.github.GitHubClient",
   "build": {
-    "frontendDist": "../out/sidecar",
-    "beforeDevCommand": "npm run compile:sidecar",
-    "beforeBuildCommand": "npm run compile:sidecar"
+    "frontendDist": "../out/tauri",
+    "beforeDevCommand": "npm run compile:tauri",
+    "beforeBuildCommand": "npm run compile:tauri:prod"
   },
   "app": {
     "withGlobalTauri": true,

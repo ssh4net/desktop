@@ -1,0 +1,484 @@
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, State};
+
+/// Environment variable to override the system `git` executable path.
+const GIT_BINARY_ENV: &str = "GITHUB_DESKTOP_GIT";
+
+/// Locate the system `git` binary without shipping a bundled copy.
+pub fn resolve_system_git() -> String {
+    if let Ok(explicit) = std::env::var(GIT_BINARY_ENV) {
+        if !explicit.is_empty() {
+            return explicit;
+        }
+    }
+
+    if let Some(found) = find_in_path("git") {
+        return found.to_string_lossy().into_owned();
+    }
+
+    "git".to_string()
+}
+
+/// Pure-Rust PATH lookup (replaces the `which` Node package).
+pub fn find_in_path(cmd: &str) -> Option<PathBuf> {
+    let candidate = PathBuf::from(cmd);
+    if candidate.components().count() > 1 {
+        if is_executable(&candidate) {
+            return Some(candidate);
+        }
+        return None;
+    }
+
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let full = dir.join(cmd);
+        if is_executable(&full) {
+            return Some(full);
+        }
+        #[cfg(windows)]
+        {
+            for ext in &[".exe", ".cmd", ".bat"] {
+                let with_ext = dir.join(format!("{cmd}{ext}"));
+                if with_ext.is_file() {
+                    return Some(with_ext);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn is_executable(path: &PathBuf) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProcError {
+    pub code: String,
+    pub message: String,
+}
+
+impl ProcError {
+    fn from_io(err: io::Error, program: &str) -> Self {
+        let code = match err.kind() {
+            io::ErrorKind::NotFound => "ENOENT",
+            io::ErrorKind::PermissionDenied => "EACCES",
+            _ => "EUNKNOWN",
+        };
+        Self {
+            code: code.to_string(),
+            message: format!("{code}: Failed to run '{program}': {err}"),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcExecRequest {
+    pub program: Option<String>,
+    pub is_git: Option<bool>,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    /// `None` values remove the variable from the child environment.
+    pub env: Option<HashMap<String, Option<String>>>,
+    pub stdin_b64: Option<String>,
+    pub max_buffer: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcExecResult {
+    pub exit_code: Option<i32>,
+    pub stdout_b64: String,
+    pub stderr_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcChunkEvent {
+    id: u64,
+    stream: &'static str,
+    data_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcExitEvent {
+    id: u64,
+    exit_code: Option<i32>,
+    error_code: Option<String>,
+    error_message: Option<String>,
+}
+
+struct ActiveProcess {
+    stdin: Mutex<Option<ChildStdin>>,
+    child: Mutex<Child>,
+}
+
+pub struct ProcessManager {
+    next_id: AtomicU64,
+    active: Mutex<HashMap<u64, Arc<ActiveProcess>>>,
+}
+
+impl ProcessManager {
+    pub fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            active: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn kill_all(&self) {
+        let procs: Vec<Arc<ActiveProcess>> = match self.active.lock() {
+            Ok(mut map) => map.drain().map(|(_, p)| p).collect(),
+            Err(_) => return,
+        };
+        for proc_handle in procs {
+            if let Ok(mut child) = proc_handle.child.lock() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+fn build_command(req: &ProcExecRequest) -> (String, Command) {
+    let program = if req.is_git.unwrap_or(false) {
+        resolve_system_git()
+    } else {
+        req.program.clone().unwrap_or_else(resolve_system_git)
+    };
+
+    let mut cmd = Command::new(&program);
+    cmd.args(&req.args);
+
+    if let Some(cwd) = &req.cwd {
+        if !cwd.is_empty() {
+            // Repo-less git commands (e.g. `git config --global`) pass `__dirname`
+            // (`/__app__`), which is a virtual asset root rather than a real directory.
+            if cwd == "/__app__" || cwd.starts_with("/__app__/") {
+                cmd.current_dir(crate::host_bridge::user_data_dir());
+            } else {
+                cmd.current_dir(cwd);
+            }
+        }
+    }
+
+    if let Some(env_map) = &req.env {
+        for (k, v) in env_map {
+            // Never allow dugite's bundled-git env overrides to point at a
+            // nonexistent bundled directory when running system git.
+            if req.is_git.unwrap_or(false) && (k == "LOCAL_GIT_DIRECTORY" || k == "GIT_EXEC_PATH") {
+                cmd.env_remove(k);
+                continue;
+            }
+            match v {
+                Some(val) => {
+                    cmd.env(k, val);
+                }
+                None => {
+                    cmd.env_remove(k);
+                }
+            }
+        }
+    }
+
+    if req.is_git.unwrap_or(false) {
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    (program, cmd)
+}
+
+fn read_capped<R: Read>(mut reader: R, cap: Option<usize>) -> Result<Vec<u8>, bool> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(out),
+            Ok(n) => {
+                if let Some(limit) = cap {
+                    if out.len().saturating_add(n) > limit {
+                        out.extend_from_slice(&chunk[..limit.saturating_sub(out.len())]);
+                        return Err(true);
+                    }
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(_) => return Ok(out),
+        }
+    }
+}
+
+/// Fast one-shot process execution (no event-bus round trips).
+#[tauri::command]
+pub async fn proc_exec(req: ProcExecRequest) -> Result<ProcExecResult, ProcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (program, mut cmd) = build_command(&req);
+        cmd.stdin(if req.stdin_b64.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+        let mut child = cmd.spawn().map_err(|e| ProcError::from_io(e, &program))?;
+
+        if let Some(stdin_b64) = req.stdin_b64 {
+            let bytes = BASE64.decode(stdin_b64.as_bytes()).map_err(|e| ProcError {
+                code: "EINVAL".to_string(),
+                message: format!("Invalid stdin base64: {e}"),
+            })?;
+            if let Some(mut stdin) = child.stdin.take() {
+                thread::spawn(move || {
+                    let _ = stdin.write_all(&bytes);
+                });
+            }
+        }
+
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let cap = req.max_buffer;
+
+        let stdout_thread = thread::spawn(move || match stdout_pipe {
+            Some(pipe) => read_capped(pipe, cap),
+            None => Ok(Vec::new()),
+        });
+        let stderr_thread = thread::spawn(move || match stderr_pipe {
+            Some(pipe) => read_capped(pipe, cap),
+            None => Ok(Vec::new()),
+        });
+
+        let status = child.wait().map_err(|e| ProcError::from_io(e, &program))?;
+
+        let stdout_res = stdout_thread.join().unwrap_or(Ok(Vec::new()));
+        let stderr_res = stderr_thread.join().unwrap_or(Ok(Vec::new()));
+
+        if stdout_res.is_err() || stderr_res.is_err() {
+            return Err(ProcError {
+                code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER".to_string(),
+                message: format!("stdout/stderr maxBuffer exceeded for '{program}'"),
+            });
+        }
+
+        let stdout_bytes = stdout_res.unwrap_or_default();
+        let stderr_bytes = stderr_res.unwrap_or_default();
+
+        Ok(ProcExecResult {
+            exit_code: status.code(),
+            stdout_b64: BASE64.encode(stdout_bytes),
+            stderr_b64: BASE64.encode(stderr_bytes),
+        })
+    })
+    .await
+    .map_err(|e| ProcError {
+        code: "EUNKNOWN".to_string(),
+        message: format!("Task join error: {e}"),
+    })?
+}
+
+/// Streaming process execution (supports stdin chunks, live stdout/stderr, and kill).
+#[tauri::command]
+pub fn proc_spawn(
+    app: AppHandle,
+    manager: State<'_, Arc<ProcessManager>>,
+    req: ProcExecRequest,
+) -> Result<u64, ProcError> {
+    let (program, mut cmd) = build_command(&req);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| ProcError::from_io(e, &program))?;
+
+    let id = manager.next_id.fetch_add(1, Ordering::Relaxed);
+    let mut stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    if let Some(stdin_b64) = req.stdin_b64 {
+        if let Ok(bytes) = BASE64.decode(stdin_b64.as_bytes()) {
+            if let Some(mut s) = stdin.take() {
+                thread::spawn(move || {
+                    let _ = s.write_all(&bytes);
+                });
+            }
+        }
+    }
+
+    let handle = Arc::new(ActiveProcess {
+        stdin: Mutex::new(stdin),
+        child: Mutex::new(child),
+    });
+
+    if let Ok(mut map) = manager.active.lock() {
+        map.insert(id, Arc::clone(&handle));
+    }
+
+    let stdout_app = app.clone();
+    let stdout_join = thread::spawn(move || {
+        if let Some(mut pipe) = stdout {
+            let mut buf = [0u8; 32 * 1024];
+            loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let _ = stdout_app.emit(
+                            "proc-chunk",
+                            ProcChunkEvent {
+                                id,
+                                stream: "stdout",
+                                data_b64: BASE64.encode(&buf[..n]),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    });
+
+    let stderr_app = app.clone();
+    let stderr_join = thread::spawn(move || {
+        if let Some(mut pipe) = stderr {
+            let mut buf = [0u8; 32 * 1024];
+            loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let _ = stderr_app.emit(
+                            "proc-chunk",
+                            ProcChunkEvent {
+                                id,
+                                stream: "stderr",
+                                data_b64: BASE64.encode(&buf[..n]),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    });
+
+    let mgr = Arc::clone(&manager);
+    let wait_handle = Arc::clone(&handle);
+    thread::spawn(move || {
+        let _ = stdout_join.join();
+        let _ = stderr_join.join();
+
+        let exit_res = wait_handle
+            .child
+            .lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "lock poisoned"))
+            .and_then(|mut c| c.wait());
+
+        if let Ok(mut map) = mgr.active.lock() {
+            map.remove(&id);
+        }
+
+        let event = match exit_res {
+            Ok(status) => ProcExitEvent {
+                id,
+                exit_code: status.code(),
+                error_code: None,
+                error_message: None,
+            },
+            Err(err) => ProcExitEvent {
+                id,
+                exit_code: None,
+                error_code: Some("EUNKNOWN".to_string()),
+                error_message: Some(err.to_string()),
+            },
+        };
+        let _ = app.emit("proc-exit", event);
+    });
+
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn proc_stdin(
+    manager: State<'_, Arc<ProcessManager>>,
+    id: u64,
+    data_b64: Option<String>,
+    close: Option<bool>,
+) -> Result<(), ProcError> {
+    let handle = manager
+        .active
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).cloned());
+
+    let Some(handle) = handle else {
+        return Ok(());
+    };
+
+    let mut stdin_guard = handle.stdin.lock().map_err(|_| ProcError {
+        code: "EUNKNOWN".to_string(),
+        message: "stdin lock poisoned".to_string(),
+    })?;
+
+    if let Some(b64) = data_b64 {
+        let bytes = BASE64.decode(b64.as_bytes()).map_err(|e| ProcError {
+            code: "EINVAL".to_string(),
+            message: format!("Invalid base64: {e}"),
+        })?;
+        if let Some(stdin) = stdin_guard.as_mut() {
+            let _ = stdin.write_all(&bytes);
+            let _ = stdin.flush();
+        }
+    }
+
+    if close.unwrap_or(false) {
+        stdin_guard.take();
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn proc_kill(manager: State<'_, Arc<ProcessManager>>, id: u64) -> Result<(), ProcError> {
+    let handle = manager
+        .active
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).cloned());
+
+    if let Some(handle) = handle {
+        if let Ok(mut child) = handle.child.lock() {
+            let _ = child.kill();
+        }
+    }
+    Ok(())
+}
