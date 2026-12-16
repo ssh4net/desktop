@@ -5,7 +5,11 @@ import { join } from 'node:path'
 import { exec } from 'dugite'
 import { handleSidecarRequest } from '../../src/sidecar/server'
 import { handleSidecarLine } from '../../src/sidecar/line-protocol'
-import type { ICommitResult, IRepositoryInfo } from '../../src/sidecar/protocol'
+import type {
+  ICommitResult,
+  IRepositoryHistory,
+  IRepositoryInfo,
+} from '../../src/sidecar/protocol'
 import { setupEmptyRepository } from '../helpers/repositories'
 import { createTempDirectory } from '../helpers/temp'
 
@@ -61,6 +65,21 @@ describe('sidecar repository service', () => {
 
     const log = await exec(['log', '-1', '--format=%s'], repository.path)
     assert.equal(log.stdout.trim(), 'Add hello')
+
+    const history = await handleSidecarRequest({
+      id: 5,
+      method: 'repository.history',
+      params: { path: repository.path },
+    })
+
+    assert.ok('result' in history, 'expected repository.history to succeed')
+    const commits = (history.result as IRepositoryHistory).commits
+    assert.equal(commits.length, 1)
+    assert.match(commits[0].sha, /^[0-9a-f]{40}$/)
+    assert.equal(commits[0].summary, 'Add hello')
+    assert.equal(commits[0].author, 'Sidecar Test')
+    assert.equal(commits[0].body, '')
+    assert.match(commits[0].date, /^\d{4}-\d{2}-\d{2}T/)
   })
 
   it('reports an error for a directory that is not a repository', async t => {

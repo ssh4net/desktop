@@ -11,6 +11,7 @@ import { checkoutIndex } from '../lib/git/checkout-index'
 import { GitResetMode, resetPaths } from '../lib/git/reset'
 import { discardChangesFromSelection } from '../lib/git/apply'
 import { getWorkingDirectoryDiff } from '../lib/git/diff'
+import { getCommits } from '../lib/git/log'
 import {
   DiffSelection,
   DiffSelectionType,
@@ -27,6 +28,7 @@ import type {
   IFileChange,
   IFileDiff,
   IFileSelection,
+  IRepositoryHistory,
   IRepositoryInfo,
   IRepositoryStatus,
 } from './protocol'
@@ -240,6 +242,29 @@ export async function getRepositoryStatus(
   path: string
 ): Promise<IRepositoryStatus> {
   return locally(() => readStatus(toRepository(path)))
+}
+
+/** Read the repository's commit history, newest first. */
+export async function getRepositoryHistory(
+  path: string,
+  limit: number = 50
+): Promise<IRepositoryHistory> {
+  const repository = toRepository(path)
+
+  return locally(async () => {
+    const commits = await getCommits(repository, undefined, limit)
+
+    return {
+      commits: commits.map(commit => ({
+        sha: commit.sha,
+        shortSha: commit.shortSha,
+        summary: commit.summary,
+        body: commit.bodyNoCoAuthors.trim(),
+        author: commit.author.name,
+        date: commit.author.date.toISOString(),
+      })),
+    }
+  })
 }
 
 /** Read one file's diff so its changed lines can be selected individually. */

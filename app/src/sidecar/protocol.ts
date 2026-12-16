@@ -57,6 +57,24 @@ export interface IRepositoryStatus {
   readonly files: ReadonlyArray<IFileChange>
 }
 
+/** One commit as the history list needs it. */
+export interface ICommitSummary {
+  readonly sha: string
+  readonly shortSha: string
+  /** First line of the commit message. */
+  readonly summary: string
+  /** The rest of the commit message, without the summary line. */
+  readonly body: string
+  readonly author: string
+  /** Author date, ISO 8601. */
+  readonly date: string
+}
+
+/** A page of a repository's commit history. */
+export interface IRepositoryHistory {
+  readonly commits: ReadonlyArray<ICommitSummary>
+}
+
 /** Result of opening a repository. */
 export interface IRepositoryInfo {
   readonly path: string
@@ -80,6 +98,15 @@ export type SidecarRequest =
       readonly id: number
       readonly method: 'repository.status'
       readonly params: { readonly path: string }
+    }
+  | {
+      readonly id: number
+      readonly method: 'repository.history'
+      readonly params: {
+        readonly path: string
+        /** Maximum number of commits to return. */
+        readonly limit?: number
+      }
     }
   | {
       readonly id: number
@@ -127,6 +154,7 @@ export type SidecarResponse =
 export type SidecarMethod =
   | 'repository.open'
   | 'repository.status'
+  | 'repository.history'
   | 'repository.diff'
   | 'repository.stage'
   | 'repository.discard'
@@ -142,6 +170,7 @@ export type SidecarParams<M extends SidecarMethod> = Extract<
 export interface ISidecarMethodResults {
   'repository.open': IRepositoryInfo
   'repository.status': IRepositoryStatus
+  'repository.history': IRepositoryHistory
   'repository.diff': IFileDiff
   'repository.stage': IRepositoryStatus
   'repository.discard': IRepositoryStatus

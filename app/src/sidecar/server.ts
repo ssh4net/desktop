@@ -3,6 +3,7 @@ import {
   commitRepository,
   discardRepositoryFiles,
   getFileDiff,
+  getRepositoryHistory,
   getRepositoryStatus,
   openRepository,
   stageRepositoryFiles,
@@ -30,6 +31,15 @@ export async function handleSidecarRequest(
         return {
           id: request.id,
           result: await getRepositoryStatus(request.params.path),
+        }
+
+      case 'repository.history':
+        return {
+          id: request.id,
+          result: await getRepositoryHistory(
+            request.params.path,
+            request.params.limit
+          ),
         }
 
       case 'repository.diff':
