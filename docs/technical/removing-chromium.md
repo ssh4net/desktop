@@ -165,11 +165,15 @@ Run it on a machine with Rust and the WebKitGTK development packages:
 npm run tauri:dev -- --path /path/to/repository
 ```
 
-The Rust shell type-checks against Tauri 2.13 (`cargo check`), but the window
-has not been run here: this environment lacks `webkit2gtk-4.1` and
-`javascriptcoregtk-4.1`. The manifest and config were validated against the
-Tauri 2 config schema; icons beyond `icons/icon.ico` (copied from the product
-asset) are needed before packaging.
+The Rust shell builds against Tauri 2.13 and was run under WSLg: the window
+opens, the sidecar starts, and a `repository.status` request from the renderer
+made the full round trip through `sidecar_send` and back as a `sidecar-line`
+event. Set `GITHUB_DESKTOP_TRACE_SIDECAR=1` to log both directions to stderr.
+Without dugite's bundled Git, set `LOCAL_GIT_DIRECTORY` to a system Git tree so
+the sidecar can run `git`. `icons/icon.png` is required because the app context
+embeds it; per-platform icons are still needed before packaging, and a packaged
+build must set `GITHUB_DESKTOP_SIDECAR` to a sidecar executable until bundling
+is decided.
 
 ## Decision
 

@@ -24,7 +24,8 @@ Implemented in `fe6e3f2de3`:
 - `src-tauri/`: Cargo manifest, `build.rs`, `tauri.conf.json` (Tauri 2,
   `withGlobalTauri`, `frontendDist: ../out/sidecar`), capability
   `capabilities/default.json`, `src/main.rs`, `src/lib.rs`, and
-  `icons/icon.ico` copied from the product icon.
+  `icons/icon.ico` copied from the product icon (`icons/icon.png` added in
+  `9f4d70e57b`, because the app context embeds that file).
 - `lib.rs` starts the sidecar in setup, exposes `sidecar_send` (writes one
   request line to stdin), and a reader thread emits each stdout line as the
   `sidecar-line` event. The window loads `tauri.html`; `--path <repo>` is
@@ -48,25 +49,50 @@ Verification done here:
 - 39 tests pass, including new `createTauriBridge` tests (request send,
   event forwarding, buffering before subscribe) and host-path fallback tests.
 - `tauri.conf.json` validates against `tauri-utils` 2.11 `Config`.
-- `cargo fmt --check` clean. `cargo check --target x86_64-pc-windows-gnu`
-  succeeds against Tauri 2.13.1 (using a fake `windres` stub only so the
-  Windows resource build script can run; no linking). Native Linux
-  `cargo check` fails before compiling the crate because
-  `webkit2gtk-4.1`/`javascriptcoregtk-4.1` are not installed.
+- `cargo fmt --check` clean. After installing the WebKitGTK 4.1 development
+  packages (Ubuntu 24.04: `libwebkit2gtk-4.1-dev`,
+  `libjavascriptcoregtk-4.1-dev`, `libsoup-3.0-dev`, `libgtk-3-dev`,
+  `libayatana-appindicator3-dev`, `librsvg2-dev`, etc.), native `cargo check`
+  and `cargo build` pass against Tauri 2.13.1.
 
-Still unverified / open for this shell:
+### Runtime verification of the window (2026-12-16)
 
-- Run the window on a machine with Rust + webkit2gtk-4.1 (`npm run tauri:dev --
-  --path <repo>`) to confirm the sidecar event bridge and page load.
+`src-tauri/target/debug/github-desktop --path /tmp/sidecar-smoke` under WSLg:
+
+- The 1000x700 window opens, the Node sidecar starts as a child, and the
+  process stays up.
+- Adding the trace switch (`GITHUB_DESKTOP_TRACE_SIDECAR=1`, commit
+  `0c3ca27713`) proved the full path end to end. The renderer's first request
+  and the sidecar's reply were both logged:
+  ```
+  window -> sidecar: {"id":1,"method":"repository.status","params":{"path":"/tmp/sidecar-smoke"}}
+  sidecar -> window: {"id":1,"result":{"branch":"main","head":"7d2162ad…","files":[]}}
+  ```
+  So the bundle loads, `window.__TAURI__` is reachable from `tauri-bridge.js`,
+  `sidecar_send` reaches the process, and `sidecar-line` events reach the
+  renderer.
+- `LOCAL_GIT_DIRECTORY=/tmp/dugite-system` is required here because dugite's
+  bundled Git was never downloaded (`npm ci --ignore-scripts`); without it the
+  sidecar answers with a Git ENOENT error (still a valid round trip).
+- WSLg needs no X server, but the window produced Mesa EGL/DRI3 warnings; it ran
+  with `WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1`.
+- Pixel-level verification is still impossible here: `ffmpeg`/x11grab captures
+  a black frame for every window under WSLg, including a plain `xmessage`
+  window, so this is a capture limitation rather than an app failure. Use the
+  trace switch, or check the UI on a normal desktop session.
+
+Still open for this shell:
+
 - Sidecar packaging: `GITHUB_DESKTOP_SIDECAR` accepts one executable with no
   arguments, so a packaged app needs a self-contained sidecar binary (Node SEA,
   externalBin, or similar).
 - Per-platform icons (PNG/ICNS) and Tauri bundling config, plus deciding
   whether to use the Tauri CLI instead of raw `cargo run`.
+- Visually confirm the rendered screen on a machine with a capturable display.
 
 ## Branch state
 
-Working branch: `tauri-migration` (local only, 15 commits ahead of
+Working branch: `tauri-migration` (local only, 18 commits ahead of
 `origin/development`, base `55215bf2b2`). Nothing pushed.
 
 Commits on this branch, oldest first:
@@ -90,6 +116,9 @@ Commits on this branch, oldest first:
 14. `fe6e3f2de3` feat: add a Tauri shell for the sidecar-backed screen.
 15. docs: document the Tauri shell (adds the Tauri shell section to
     `docs/technical/removing-chromium.md` and updates this handoff).
+16. `9f4d70e57b` fix: provide the icon PNG Tauri embeds in the app context.
+17. `0c3ca27713` feat: trace sidecar traffic from the shell.
+18. docs: record the Tauri window verification and the trace switch.
 
 Two pre-existing dirty entries must stay unstaged: `app/static/common/gitignore`
 and `gemoji` (submodule). A repo-local `core.autocrlf input` fixed a whole-tree
@@ -169,19 +198,18 @@ npm run start:sidecar -- /path/to/repository
   contract, host server, and a real sidecar through HTTP.
 - Manual HTTP smoke test of the dev server round-tripped a real status request.
 - Rust shell: `cargo fmt --check` clean, config validates against
-  `tauri-utils` 2.11, and `cargo check --target x86_64-pc-windows-gnu` passes
-  against Tauri 2.13.1 (with a fake `windres` stub for the Windows resource
-  script; no linking). Native Linux `cargo check` is blocked on missing
-  `webkit2gtk-4.1`/`javascriptcoregtk-4.1`.
+  `tauri-utils` 2.11, native `cargo check`/`cargo build` pass, and the window
+  was run under WSLg; see "Runtime verification of the window" above.
 
 ## Environment notes and blockers
 
 - Node here is 20.20.2; repo requires >=22.12.0. The existing Git test suite
   fails on `fs.promises.glob` — environmental, unrelated to these changes.
-- No `webkit2gtk-4.1`/`4.0` and crates.io is unreachable, so the Rust/Tauri
-  shell cannot be compiled here.
-- No browser here, so the UI is verified by build, bridge tests, and HTTP round
-  trip, not visually clicked.
+- WebKitGTK 4.1 development packages are installed (Ubuntu 24.04) and crates.io
+  is reachable, so native `cargo check`/`cargo build` work. WSLg runs the
+  window without an X server.
+- No browser here, and WSLg screenshots are black for every window (x11grab
+  limitation), so UI checks use the sidecar trace switch rather than pixels.
 - Dugite's bundled Git was never downloaded (`npm ci --ignore-scripts`); use
   `LOCAL_GIT_DIRECTORY=/tmp/dugite-system` (stub tree pointing at system git:
   `/usr/lib/git-core`, `/tmp/dugite-system/etc/gitconfig`).
@@ -193,10 +221,10 @@ npm run start:sidecar -- /path/to/repository
 
 ## Next steps
 
-1. **Run the Tauri shell for real** on a machine with Rust and webkit2gtk-4.1:
-   `npm run tauri:dev -- --path /path/to/repository`. Fix anything the first
-   window load reveals (page asset serving, `window.__TAURI__` access in
-   `tauri-bridge.js`, event delivery, sidecar lifecycle).
+1. **Visually confirm the screen** on a normal desktop (or through the WebKit
+   remote inspector). Harden the shell while there: make a sidecar startup
+   failure visible in the window instead of a silent empty screen, and confirm
+   the child is stopped when the window closes.
 2. **Sidecar packaging**: decide how the Node sidecar ships with the app (Node
    SEA, Tauri `externalBin`, bundled runtime) and make the Rust `sidecar_command`
    resolve it in release builds instead of requiring
