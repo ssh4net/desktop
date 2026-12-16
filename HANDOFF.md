@@ -154,31 +154,36 @@ Tracing flags (useful under WSLg where window capture is black):
 
 ## Next steps (Stage 4 — Native Parity & Cleanup)
 
-1. **Retire legacy Node sidecar prototype**: remove `app/src/sidecar/`,
+### DONE in Stage 4 (2026-12-16)
+- **Windows compatibility, isolation & portable mode** (`ab01f33207`,
+  `f0314aad46`): renamed to **GitHub Desktop Lite** (`github-desktop-lite.exe`,
+  `com.github.GitHubDesktopLite`, `%APPDATA%\GitHub Desktop Lite`), added
+  `--portable` / `portable-data` isolation including WebView2 `data_directory`,
+  fixed Windows `C:\`/UNC/`\__app__` paths, verified **12 MB** standalone
+  Windows `.exe`.
+- **Full menus & Git push streaming** (`ab94e4016f`, `d4ceb98277`): restored
+  GitHub Desktop's full Windows `<AppMenuBar />` + right-click context menus,
+  rewrote `stream.ts` as ES5-callable constructors for `byline`/`split2`, and
+  stripped Electron-only `credential.helper=desktop` / `desktop-git-hooks-`
+  overrides so system Git Credential Manager pushes directly to GitHub.
+- **Native dialogs, notifications, cross-platform menus, OAuth & OS keychain**:
+  added `host_save_dialog`, `host_show_notification`, native Linux/macOS Tauri
+  menu bar (`menu_bridge.rs`), single-instance OAuth deep-link forwarder +
+  isolated `x-github-desktop-dev-auth://` registration (`deep_link.rs`), and
+  native OS `keyring` integration namespaced under `GitHub Desktop Lite - ...`
+  (while keeping `--portable` isolated to `portable-data/.credentials.json`).
+
+### Remaining
+1. **SMB / network mount performance & refresh strategy** (discuss before
+   enabling `fs.watch` / aggressive background git polling; also external
+   editor & shell discovery).
+2. **Retire legacy Node sidecar prototype**: remove `app/src/sidecar/`,
    `app/src/ui/sidecar/`, `app/webpack.sidecar.ts`, `script/sidecar-*.ts`,
    `app/src/lib/fs-ipc.ts`, and `app/src/main-process/ipc-fs.ts` once no
    longer needed.
-2. **Native menus & context menus**: wire Tauri native app menu (`Menu` /
-   `MenuItem` dispatching `menu-event`) and right-click context menus
-   (`show-contextual-menu`).
-3. **Native file/folder dialogs**: replace the Linux `zenity` fallback in
-   `host_open_dialog` / `show-save-dialog` with `tauri-plugin-dialog` (or
-   `rfd`) for cross-platform dialogs.
-4. **Remotes, Auth & Hooks**:
-   - Upgrade `host_keyring_*` from `0600` file storage to the OS keyring via
-     the Rust `keyring` crate.
-   - Implement OAuth deep-link callback (`x-github-client://` -> `url-action`).
-   - Add a lightweight Rust credential helper / askpass & Git hook runner
-     (replacing `desktop-trampoline` and `net` server).
-5. **External editors, shells, notifications & file watching**:
-   - Wire `tauri-plugin-notification` for `desktop-notifications`.
-   - Implement `fs.watch` via Rust `notify` crate so external working-tree
-     edits refresh automatically without manual focus/refresh.
-   - Copy `emoji.json` into `out/tauri` (optional) so emoji autocomplete loads
-     without the `readEmoji` warning.
-6. **Cross-platform verification**: build and test Windows (WebView2) and
-   macOS (WKWebView) bundles; fix any platform CSS or path quirks.
-7. **Remove Electron** entry points once Tauri reaches full daily-driver parity.
+3. **Release size tuning & installers**: add `[profile.release]` `lto`/`strip`
+   in `src-tauri/Cargo.toml` and test Windows `.msi`/NSIS and macOS `.dmg`.
+4. **Remove Electron** entry points once Tauri reaches full daily-driver parity.
 
 ## Reference docs in repo
 

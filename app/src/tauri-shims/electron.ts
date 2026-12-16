@@ -1,13 +1,39 @@
 import { EventEmitter } from 'events'
-import { getHostInfo, tauriInvoke } from './tauri-core'
+import { getHostInfo, tauriInvoke, tauriListen } from './tauri-core'
 import * as fsPromises from './fs-promises'
 import { showDomContextMenu } from './context-menu'
 import { menuFromElectronMenu } from '../models/app-menu'
 import { buildDefaultMenu } from '../main-process/menu/build-default-menu'
+import { parseAppURL } from '../lib/parse-app-url'
 import type { IMenuItemState } from '../lib/menu-update'
 import type { MenuLabelsEvent } from '../models/menu-labels'
 
 const ipcEmitter = new EventEmitter()
+let hostEventListenersInstalled = false
+
+function dispatchDeepLinkUrl(url: string): void {
+  try {
+    const action = parseAppURL(url)
+    ipcEmitter.emit('url-action', {}, action)
+  } catch (err) {
+    console.error('[tauri-ipc] Failed to parse deep link URL:', err)
+  }
+}
+
+function ensureHostEventListeners(): void {
+  if (hostEventListenersInstalled) {
+    return
+  }
+  hostEventListenersInstalled = true
+
+  tauriListen<string>('app-deep-link', url => {
+    dispatchDeepLinkUrl(url)
+  }).catch(() => {})
+
+  tauriListen<string>('native-menu-event', name => {
+    ipcEmitter.emit('menu-event', {}, name)
+  }).catch(() => {})
+}
 
 interface IVirtualMenuItem {
   id: string
@@ -320,8 +346,13 @@ async function handleInvoke(channel: string, args: any[]): Promise<any> {
       })
     case 'get-current-window-zoom-factor':
       return virtualMainWindow.webContents.zoomFactor
-    case 'open-external':
-      return tauriInvoke<boolean>('host_open_external', { url: args[0] })
+    case 'open-external': {
+      const url = String(args[0] ?? '')
+      if (url.includes('/login/oauth/authorize')) {
+        await tauriInvoke('host_register_oauth_protocol').catch(() => {})
+      }
+      return tauriInvoke<boolean>('host_open_external', { url })
+    }
     case 'is-in-application-folder':
       return true
     case 'move-to-applications-folder':
@@ -341,8 +372,15 @@ async function handleInvoke(channel: string, args: any[]): Promise<any> {
         },
       })
     }
-    case 'show-save-dialog':
-      return null
+    case 'show-save-dialog': {
+      const opts = args[0] ?? {}
+      return tauriInvoke<string | null>('host_save_dialog', {
+        req: {
+          title: opts.title ?? null,
+          defaultPath: opts.defaultPath ?? null,
+        },
+      })
+    }
     case 'get-apple-action-on-double-click':
       return 'Maximize'
     case 'should-use-dark-colors':
@@ -355,11 +393,14 @@ async function handleInvoke(channel: string, args: any[]): Promise<any> {
     case 'get-guid':
       return tauriInvoke<string>('host_guid_get')
     case 'show-notification':
-      return null
+      return tauriInvoke<string | null>('host_show_notification', {
+        title: String(args[0] ?? ''),
+        body: String(args[1] ?? ''),
+      })
     case 'get-notifications-permission':
-      return 'default'
+      return 'granted'
     case 'request-notifications-permission':
-      return false
+      return true
     default:
       console.warn(`[tauri-ipc] Unhandled invoke channel: ${channel}`)
       return undefined
@@ -422,15 +463,26 @@ function handleSend(channel: string, args: any[]): void {
       executeMenuItemById(String(args[0] ?? ''))
       break
     case 'renderer-ready': {
+      ensureHostEventListeners()
       const argv = getHostInfo().argv
       let repoPath: string | null = null
+      let startupUrl: string | null = null
       for (let i = 1; i < argv.length; i++) {
-        if (argv[i] === '--path' && argv[i + 1]) {
+        const arg = argv[i]
+        const lower = arg.toLowerCase()
+        if (
+          lower.startsWith('x-github-desktop-dev-auth://') ||
+          lower.startsWith('x-github-client://') ||
+          lower.startsWith('x-github-desktop-auth://')
+        ) {
+          startupUrl = arg
+        }
+        if (arg === '--path' && argv[i + 1]) {
           repoPath = argv[i + 1]
           break
         }
-        if (argv[i].startsWith('--path=')) {
-          repoPath = argv[i].slice('--path='.length)
+        if (arg.startsWith('--path=')) {
+          repoPath = arg.slice('--path='.length)
           break
         }
       }
@@ -445,6 +497,10 @@ function handleSend(channel: string, args: any[]): void {
             { kind: 'open-repository', path: repoPath }
           )
         }, 100)
+      }
+      if (startupUrl) {
+        const urlToDispatch = startupUrl
+        setTimeout(() => dispatchDeepLinkUrl(urlToDispatch), 150)
       }
       break
     }

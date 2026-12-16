@@ -1,17 +1,17 @@
 // Lightweight stubs for optional / platform-specific native modules in Tauri.
 
-// desktop-notifications
+// desktop-notifications (backed by Rust host_show_notification)
 export function supportsNotifications(): boolean {
-  return false
+  return true
 }
 export function supportsNotificationsPermissionRequest(): boolean {
   return false
 }
 export async function getNotificationsPermission(): Promise<string> {
-  return 'default'
+  return 'granted'
 }
 export async function requestNotificationsPermission(): Promise<boolean> {
-  return false
+  return true
 }
 export function getNotificationSettingsUrl(): string | null {
   return null

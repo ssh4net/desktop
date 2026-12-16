@@ -438,6 +438,156 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveDialogRequest {
+    pub title: Option<String>,
+    pub default_path: Option<String>,
+}
+
+#[tauri::command]
+pub async fn host_save_dialog(req: SaveDialogRequest) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "linux")]
+        {
+            if find_in_path("zenity").is_some() {
+                let mut cmd = Command::new("zenity");
+                cmd.args(["--file-selection", "--save", "--confirm-overwrite"]);
+                if let Some(title) = req.title {
+                    cmd.arg(format!("--title={title}"));
+                }
+                if let Some(default_path) = req.default_path {
+                    cmd.arg(format!("--filename={default_path}"));
+                }
+                if let Ok(out) = cmd.output() {
+                    if out.status.success() {
+                        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !p.is_empty() {
+                            return Ok(Some(p));
+                        }
+                    }
+                }
+            } else if find_in_path("kdialog").is_some() {
+                let mut cmd = Command::new("kdialog");
+                cmd.arg("--getsavefilename");
+                cmd.arg(req.default_path.unwrap_or_else(|| ".".to_string()));
+                if let Ok(out) = cmd.output() {
+                    if out.status.success() {
+                        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !p.is_empty() {
+                            return Ok(Some(p));
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.SaveFileDialog
+if ($env:GITHUB_DESKTOP_DIALOG_TITLE) { $dlg.Title = $env:GITHUB_DESKTOP_DIALOG_TITLE }
+if ($env:GITHUB_DESKTOP_DIALOG_PATH) { $dlg.FileName = $env:GITHUB_DESKTOP_DIALOG_PATH }
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.Write($dlg.FileName)
+}
+"#;
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-STA", "-Command", script])
+                .creation_flags(CREATE_NO_WINDOW);
+            if let Some(title) = req.title {
+                cmd.env("GITHUB_DESKTOP_DIALOG_TITLE", title);
+            }
+            if let Some(default_path) = req.default_path {
+                cmd.env("GITHUB_DESKTOP_DIALOG_PATH", default_path);
+            }
+            if let Ok(out) = cmd.output() {
+                if out.status.success() {
+                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !p.is_empty() {
+                        return Ok(Some(p));
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let script = "POSIX path of (choose file name)";
+            if let Ok(out) = Command::new("osascript").args(["-e", script]).output() {
+                if out.status.success() {
+                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !p.is_empty() {
+                        return Ok(Some(p));
+                    }
+                }
+            }
+            let _ = req;
+        }
+        Ok(None)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn host_show_notification(title: String, body: String) -> Result<Option<String>, String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let return_id = id.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "linux")]
+        {
+            if find_in_path("notify-send").is_some() {
+                let _ = Command::new("notify-send")
+                    .args(["--app-name=GitHub Desktop Lite", &title, &body])
+                    .spawn();
+                return Ok(Some(return_id));
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let script = r#"
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$t = [System.Security.SecurityElement]::Escape($env:GITHUB_DESKTOP_NOTIFY_TITLE)
+$b = [System.Security.SecurityElement]::Escape($env:GITHUB_DESKTOP_NOTIFY_BODY)
+$xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.github.GitHubDesktopLite').Show($toast)
+"#;
+            let _ = Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .env("GITHUB_DESKTOP_NOTIFY_TITLE", &title)
+                .env("GITHUB_DESKTOP_NOTIFY_BODY", &body)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+            return Ok(Some(return_id));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let escaped_title = title.replace('\\', "\\\\").replace('"', "\\\"");
+            let escaped_body = body.replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!(
+                "display notification \"{escaped_body}\" with title \"{escaped_title}\""
+            );
+            let _ = Command::new("osascript").args(["-e", &script]).spawn();
+            return Ok(Some(return_id));
+        }
+        #[allow(unreachable_code)]
+        {
+            let _ = (title, body, return_id);
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn keyring_store_path() -> PathBuf {
     user_data_dir().join(".credentials.json")
 }
@@ -462,14 +612,45 @@ fn write_keyring_map(map: &HashMap<String, String>) -> Result<(), String> {
     Ok(())
 }
 
+/// Namespace native OS keyring entries so GitHub Desktop Lite never touches or
+/// overwrites official GitHub Desktop's stored credentials.
+fn lite_keyring_service(service: &str) -> String {
+    if service.starts_with("GitHub Desktop Lite") {
+        service.to_string()
+    } else {
+        format!("GitHub Desktop Lite - {service}")
+    }
+}
+
+fn use_native_keyring() -> bool {
+    // Portable mode must leave zero entries in the host OS credential store.
+    resolve_portable_data_dir().is_none()
+}
+
 #[tauri::command]
 pub fn host_keyring_get(service: String, account: String) -> Option<String> {
+    if use_native_keyring() {
+        if let Ok(entry) = keyring::Entry::new(&lite_keyring_service(&service), &account) {
+            match entry.get_password() {
+                Ok(pw) => return Some(pw),
+                Err(keyring::Error::NoEntry) => {}
+                Err(_) => {}
+            }
+        }
+    }
     let map = read_keyring_map();
     map.get(&format!("{service}\0{account}")).cloned()
 }
 
 #[tauri::command]
 pub fn host_keyring_set(service: String, account: String, password: String) -> Result<(), String> {
+    if use_native_keyring() {
+        if let Ok(entry) = keyring::Entry::new(&lite_keyring_service(&service), &account) {
+            if entry.set_password(&password).is_ok() {
+                return Ok(());
+            }
+        }
+    }
     let mut map = read_keyring_map();
     map.insert(format!("{service}\0{account}"), password);
     write_keyring_map(&map)
@@ -477,9 +658,19 @@ pub fn host_keyring_set(service: String, account: String, password: String) -> R
 
 #[tauri::command]
 pub fn host_keyring_delete(service: String, account: String) -> Result<bool, String> {
+    let mut removed = false;
+    if use_native_keyring() {
+        if let Ok(entry) = keyring::Entry::new(&lite_keyring_service(&service), &account) {
+            if entry.delete_credential().is_ok() {
+                removed = true;
+            }
+        }
+    }
     let mut map = read_keyring_map();
-    let removed = map.remove(&format!("{service}\0{account}")).is_some();
-    write_keyring_map(&map)?;
+    if map.remove(&format!("{service}\0{account}")).is_some() {
+        removed = true;
+        write_keyring_map(&map)?;
+    }
     Ok(removed)
 }
 

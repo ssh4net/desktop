@@ -1,5 +1,7 @@
+mod deep_link;
 mod fs_bridge;
 mod host_bridge;
+mod menu_bridge;
 mod process_bridge;
 
 use std::sync::Arc;
@@ -64,11 +66,26 @@ fn tracing_console() -> bool {
 }
 
 pub fn run() {
+    // If launched by the OS to handle an OAuth or `openrepo` deep link while an
+    // instance is already running, hand the URL off and exit right away.
+    if deep_link::try_forward_deep_link_to_running_instance() {
+        return;
+    }
+
     let process_manager = Arc::new(ProcessManager::new());
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .manage(Arc::clone(&process_manager))
         .setup(|app| {
+            deep_link::start_deep_link_listener(app.handle().clone());
+
+            #[cfg(not(target_os = "windows"))]
+            {
+                if let Ok(menu) = menu_bridge::build_native_menu(app.handle()) {
+                    let _ = app.set_menu(menu);
+                }
+            }
+
             let bootstrap = build_bootstrap_info();
             let has_path_arg = bootstrap
                 .argv
@@ -158,17 +175,31 @@ pub fn run() {
             host_bridge::host_window_action,
             host_bridge::host_which,
             host_bridge::host_open_dialog,
+            host_bridge::host_save_dialog,
+            host_bridge::host_show_notification,
             host_bridge::host_keyring_get,
             host_bridge::host_keyring_set,
             host_bridge::host_keyring_delete,
             host_bridge::host_log,
             host_bridge::trace_dom,
             host_bridge::trace_console,
-        ])
+            // OAuth / deep-link registration
+            deep_link::host_register_oauth_protocol,
+        ]);
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        builder = builder.on_menu_event(|app, event| {
+            menu_bridge::handle_native_menu_event(app, event.id().as_ref());
+        });
+    }
+
+    builder
         .build(tauri::generate_context!())
-        .expect("error while building GitHub Desktop")
+        .expect("error while building GitHub Desktop Lite")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                deep_link::cleanup_deep_link_listener();
                 if let Some(mgr) = app_handle.try_state::<Arc<ProcessManager>>() {
                     mgr.kill_all();
                 }
