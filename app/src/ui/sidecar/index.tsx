@@ -16,11 +16,25 @@ require('../../../styles/sidecar.scss')
  */
 function render() {
   const root = document.getElementById('root') ?? document.body
+  const hostError = window.desktopSidecarHostError
   const path = readRepositoryPath(
     window.location.search,
     window.desktopSidecarPath
   )
   const bridge = window.desktopSidecar
+
+  if (hostError !== undefined && hostError.length > 0) {
+    ReactDOM.render(
+      <div className="sidecar-message-window" role="alert">
+        <h1>The repository backend could not start</h1>
+        <p>
+          <code>{hostError}</code>
+        </p>
+      </div>,
+      root
+    )
+    return
+  }
 
   if (path === null) {
     ReactDOM.render(

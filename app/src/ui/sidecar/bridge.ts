@@ -27,6 +27,12 @@ declare global {
      * repository here before the page loads.
      */
     desktopSidecarPath?: string
+    /**
+     * Why the native host could not start its sidecar, when that happened.
+     *
+     * Injected by the Tauri shell; absent when the backend is available.
+     */
+    desktopSidecarHostError?: string
   }
 }
 

@@ -18,9 +18,40 @@ const SIDECAR_COMMAND_ENV: &str = "GITHUB_DESKTOP_SIDECAR";
 /// Environment variable that logs the bridge traffic to stderr.
 const SIDECAR_TRACE_ENV: &str = "GITHUB_DESKTOP_TRACE_SIDECAR";
 
+/// Environment variable that logs the rendered page text.
+const DOM_TRACE_ENV: &str = "GITHUB_DESKTOP_TRACE_DOM";
+
+/// Initialization script installed when `DOM_TRACE_ENV` is set.
+///
+/// It reports the visible text whenever it changes, including the final state
+/// after the sidecar answers. That makes page content readable where the
+/// display cannot be captured.
+const DOM_TRACE_SCRIPT: &str = r#"
+window.addEventListener('load', () => {
+  let last = null;
+  setInterval(() => {
+    const hostError = window.desktopSidecarHostError;
+    const prefix = hostError === undefined ? '' : `[hostError=${hostError}] `;
+    const text = prefix + document.body.innerText.replace(/\s+/g, ' ').trim();
+    if (text !== last) {
+      last = text;
+      window.__TAURI__.core.invoke('trace_dom', { text });
+    }
+  }, 1000);
+});
+"#;
+
 /// Whether to log sidecar traffic, for debugging the shell's bridge.
 fn tracing() -> bool {
     std::env::var_os(SIDECAR_TRACE_ENV).is_some()
+}
+
+/// Whether to mirror the rendered text into the window title.
+///
+/// Screenshots are not available on every display (WSLg, for one), so this
+/// makes the page content readable through the window manager instead.
+fn tracing_dom() -> bool {
+    std::env::var_os(DOM_TRACE_ENV).is_some()
 }
 
 /// The running sidecar and the pipe used to send it requests.
@@ -38,17 +69,84 @@ impl Drop for Sidecar {
     }
 }
 
+/// The sidecar as the window sees it: running, or failed with a reason.
+struct SidecarHost {
+    state: Mutex<SidecarHostState>,
+}
+
+enum SidecarHostState {
+    Running(Sidecar),
+    Failed(String),
+}
+
+impl SidecarHost {
+    fn running(sidecar: Sidecar) -> Self {
+        Self {
+            state: Mutex::new(SidecarHostState::Running(sidecar)),
+        }
+    }
+
+    fn failed(message: String) -> Self {
+        Self {
+            state: Mutex::new(SidecarHostState::Failed(message)),
+        }
+    }
+
+    /// Stop using the sidecar and report `message` to later requests.
+    fn fail(&self, message: impl Into<String>) {
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(_) => return,
+        };
+
+        if matches!(*state, SidecarHostState::Running(_)) {
+            *state = SidecarHostState::Failed(message.into());
+        }
+    }
+
+    /// Stop the sidecar and mark the host as failed.
+    ///
+    /// Dropping the shell does not reliably run `Sidecar::drop` (the process can
+    /// exit without unwinding), so the exit path calls this explicitly.
+    fn stop(&self, message: &str) {
+        let sidecar = match self.state.lock() {
+            Ok(mut state) => {
+                let stopped = SidecarHostState::Failed(message.to_string());
+                match std::mem::replace(&mut *state, stopped) {
+                    SidecarHostState::Running(sidecar) => Some(sidecar),
+                    SidecarHostState::Failed(_) => None,
+                }
+            }
+            Err(_) => None,
+        };
+
+        // Dropping the sidecar closes its stdin, kills the process, and reaps it.
+        drop(sidecar);
+    }
+}
+
 /// Write one request line to the sidecar.
 ///
 /// Responses come back asynchronously as `sidecar-line` events read from the
-/// sidecar's stdout.
+/// sidecar's stdout. When the sidecar never started, or stopped, the reason is
+/// returned so the renderer can show it instead of waiting for a response.
 #[tauri::command]
-fn sidecar_send(state: State<'_, Sidecar>, line: String) -> Result<(), String> {
+fn sidecar_send(state: State<'_, SidecarHost>, line: String) -> Result<(), String> {
     if tracing() {
         eprintln!("window -> sidecar: {line}");
     }
 
-    let mut stdin = state
+    let mut host = state
+        .state
+        .lock()
+        .map_err(|_| "Sidecar state lock is poisoned".to_string())?;
+
+    let sidecar = match &mut *host {
+        SidecarHostState::Running(sidecar) => sidecar,
+        SidecarHostState::Failed(message) => return Err(message.clone()),
+    };
+
+    let mut stdin = sidecar
         .stdin
         .lock()
         .map_err(|_| "Sidecar stdin lock is poisoned".to_string())?;
@@ -151,6 +249,12 @@ fn start_sidecar(app: tauri::AppHandle) -> Result<Sidecar, String> {
                 Err(_) => break,
             }
         }
+
+        // The sidecar is gone; later requests should fail with a reason
+        // instead of writing into a closed pipe or waiting forever.
+        if let Some(host) = app.try_state::<SidecarHost>() {
+            host.fail("The sidecar stopped unexpectedly");
+        }
     });
 
     Ok(Sidecar {
@@ -176,11 +280,28 @@ fn repository_path_from_args() -> Option<String> {
     None
 }
 
+/// Log the rendered text, for displays that cannot be captured.
+#[tauri::command]
+fn trace_dom(text: String) {
+    eprintln!("window dom: {text}");
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let sidecar = start_sidecar(app.handle().clone()).map_err(std::io::Error::other)?;
-            app.manage(sidecar);
+            // A sidecar that cannot start must not stop the window: the error
+            // is handed to the renderer so it can explain what went wrong.
+            let started = start_sidecar(app.handle().clone());
+            let startup_error = started.as_ref().err().cloned();
+
+            let host = match started {
+                Ok(sidecar) => SidecarHost::running(sidecar),
+                Err(message) => {
+                    eprintln!("Failed to start the sidecar: {message}");
+                    SidecarHost::failed(message)
+                }
+            };
+            app.manage(host);
 
             let mut window =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("tauri.html".into()))
@@ -195,10 +316,30 @@ pub fn run() {
                 window = window.initialization_script(script);
             }
 
+            if let Some(error) = startup_error {
+                let literal = serde_json::to_string(&error)?;
+                let script = format!("window.desktopSidecarHostError = {literal};");
+                window = window.initialization_script(script);
+            }
+
+            if tracing_dom() {
+                window = window.initialization_script(DOM_TRACE_SCRIPT);
+            }
+
             window.build()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![sidecar_send])
-        .run(tauri::generate_context!())
-        .expect("error while running GitHub Desktop");
+        .invoke_handler(tauri::generate_handler![sidecar_send, trace_dom])
+        .build(tauri::generate_context!())
+        .expect("error while building GitHub Desktop")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if tracing() {
+                    eprintln!("window closed: stopping the sidecar");
+                }
+                if let Some(host) = app_handle.try_state::<SidecarHost>() {
+                    host.stop("The sidecar was stopped because the window closed");
+                }
+            }
+        });
 }
