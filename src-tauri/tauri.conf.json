@@ -17,6 +17,18 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all"
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "DeveloperTool",
+    "publisher": "GitHub, Inc.",
+    "copyright": "Copyright © GitHub, Inc.",
+    "shortDescription": "Simple collaboration from your desktop",
+    "longDescription": "GitHub Desktop is a seamless way to contribute to projects on GitHub and GitHub Enterprise."
   }
 }
