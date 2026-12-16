@@ -17,6 +17,51 @@
 
 ## Current work
 
+### DONE — Phase A: a runnable, measurable shell (completed 2026-12-16)
+
+A1 — lifecycle and failures:
+
+- The window opens even when the sidecar cannot start; the Rust setup records
+  the reason, injects `window.desktopSidecarHostError`, and the renderer shows
+  an error screen instead of an empty page. Requests after a crash return "The
+  sidecar stopped unexpectedly".
+- `RunEvent::Exit` now stops the sidecar explicitly (`SidecarHost::stop`), so
+  closing the window no longer relies on stdin EOF. Measured: the child is gone
+  ~110 ms after close, in both the debug and the release binary, and both exit.
+- `GITHUB_DESKTOP_TRACE_DOM=1` logs the visible page text (through a `trace_dom`
+  command) whenever it changes. That is how the UI was verified under WSLg,
+  where every window captures as black: the trace showed
+  `Refresh /tmp/sidecar-smoke main Changed files 0 … to main`.
+
+A1 verification: forced a missing sidecar (`GITHUB_DESKTOP_SIDECAR=/nonexistent/…`)
+twice and both runs rendered "The repository backend could not start" with the
+spawn error; closing the window with `WM_DELETE_WINDOW` exited the app and the
+PID-based check saw the sidecar die in 116 ms.
+
+A2 — packaging surface:
+
+- Generated the full icon set with `tauri icon` (32/64/128/128@2x, ICNS, ICO,
+  Windows Store logos; the Android/iOS sets were removed) and listed the five
+  platform icons in `tauri.conf.json`, together with bundle metadata (category,
+  publisher, descriptions, copyright).
+- Added `@tauri-apps/cli` 2.13.1 as a dev dependency and an `npm run tauri:build`
+  script; `npm run tauri:dev` still uses `cargo run`.
+
+A3 — measured size (Linux x86_64, release, Tauri 2.13.1):
+
+| Artifact | Size |
+| --- | --- |
+| `.deb` installer | 3.6 MB (3.52 MiB) |
+| Installed payload | 10.27 MiB |
+| Release binary | 11 MB |
+| Web assets (`out/sidecar`) | 2.2 MiB |
+| Electron runtime only (`node_modules/electron/dist`) | 284 MiB |
+
+This payload is the shell plus the web bundle; the Node sidecar is **not**
+included yet, so it is a lower bound on what shipping needs until the sidecar
+is packaged or replaced by Rust. Even the whole Electron runtime alone is ~28x
+larger than this installed payload.
+
 ### DONE — Step 2: Tauri shell scaffold (completed 2026-12-16)
 
 Implemented in `fe6e3f2de3`:
@@ -85,14 +130,15 @@ Still open for this shell:
 
 - Sidecar packaging: `GITHUB_DESKTOP_SIDECAR` accepts one executable with no
   arguments, so a packaged app needs a self-contained sidecar binary (Node SEA,
-  externalBin, or similar).
-- Per-platform icons (PNG/ICNS) and Tauri bundling config, plus deciding
-  whether to use the Tauri CLI instead of raw `cargo run`.
-- Visually confirm the rendered screen on a machine with a capturable display.
+  externalBin, or similar). This is now the dominant shipping cost.
+- Windows and macOS bundles are configured but untested; only the Linux deb was
+  built here.
+- Visually confirm the rendered screen on a machine with a capturable display
+  (the DOM trace substitutes here).
 
 ## Branch state
 
-Working branch: `tauri-migration` (local only, 18 commits ahead of
+Working branch: `tauri-migration` (local only, 21 commits ahead of
 `origin/development`, base `55215bf2b2`). Nothing pushed.
 
 Commits on this branch, oldest first:
@@ -119,6 +165,11 @@ Commits on this branch, oldest first:
 16. `9f4d70e57b` fix: provide the icon PNG Tauri embeds in the app context.
 17. `0c3ca27713` feat: trace sidecar traffic from the shell.
 18. docs: record the Tauri window verification and the trace switch.
+19. fix: harden the shell lifecycle and surface sidecar failures (error screen,
+    explicit stop on exit, DOM trace).
+20. build: bundle the Tauri shell with generated icons and the Tauri CLI
+    (`@tauri-apps/cli`, `tauri:build`).
+21. docs: record the Phase A results and the first bundle size.
 
 Two pre-existing dirty entries must stay unstaged: `app/static/common/gitignore`
 and `gemoji` (submodule). A repo-local `core.autocrlf input` fixed a whole-tree
@@ -200,6 +251,13 @@ npm run start:sidecar -- /path/to/repository
 - Rust shell: `cargo fmt --check` clean, config validates against
   `tauri-utils` 2.11, native `cargo check`/`cargo build` pass, and the window
   was run under WSLg; see "Runtime verification of the window" above.
+- Phase A: the failure screen was verified twice; with a child PID check the
+  sidecar dies ~110 ms after the window closes (debug and release). The DOM
+  trace showed the loaded repository (`main`, clean, `/tmp/sidecar-smoke`).
+- `npm run tauri:build` produced
+  `src-tauri/target/release/bundle/deb/GitHub Desktop_0.1.0_amd64.deb` (3.52 MiB;
+  10.27 MiB installed). The release binary was run with a sidecar wrapper through
+  `GITHUB_DESKTOP_SIDECAR` and made the same round trip.
 
 ## Environment notes and blockers
 
@@ -209,7 +267,8 @@ npm run start:sidecar -- /path/to/repository
   is reachable, so native `cargo check`/`cargo build` work. WSLg runs the
   window without an X server.
 - No browser here, and WSLg screenshots are black for every window (x11grab
-  limitation), so UI checks use the sidecar trace switch rather than pixels.
+  limitation), so UI checks use the sidecar trace switch and the DOM trace
+  (`GITHUB_DESKTOP_TRACE_DOM=1`) rather than pixels.
 - Dugite's bundled Git was never downloaded (`npm ci --ignore-scripts`); use
   `LOCAL_GIT_DIRECTORY=/tmp/dugite-system` (stub tree pointing at system git:
   `/usr/lib/git-core`, `/tmp/dugite-system/etc/gitconfig`).
@@ -222,15 +281,15 @@ npm run start:sidecar -- /path/to/repository
 ## Next steps
 
 1. **Visually confirm the screen** on a normal desktop (or through the WebKit
-   remote inspector). Harden the shell while there: make a sidecar startup
-   failure visible in the window instead of a silent empty screen, and confirm
-   the child is stopped when the window closes.
+   remote inspector). The shell now shows sidecar startup failures and stops
+   the child on close, so this is about layout and interaction, not plumbing.
 2. **Sidecar packaging**: decide how the Node sidecar ships with the app (Node
    SEA, Tauri `externalBin`, bundled runtime) and make the Rust `sidecar_command`
    resolve it in release builds instead of requiring
-   `GITHUB_DESKTOP_SIDECAR`.
-3. **Packaging and icons**: add PNG/ICNS/ICO icons to `src-tauri/icons`, set
-   bundle targets and metadata, and choose the Tauri CLI or keep cargo scripts.
+   `GITHUB_DESKTOP_SIDECAR`. Until then the 10.27 MiB payload is a lower bound.
+3. **Cross-platform bundles**: build and run the Windows and macOS bundles;
+   only the Linux deb was produced here. Add version/metadata decisions
+   (`0.1.0`, `com.github.GitHubClient`).
 4. **More backend operations**: history/log, branches/checkout, diff of
    committed changes, remotes/fetch/pull/push (these need auth/credential
    strategy beyond local-only), merge/rebase, tags, stashes, submodules.

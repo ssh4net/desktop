@@ -108,8 +108,9 @@ Two findings from building the first slice:
   sidecar provides that single property. It is the remaining DOM assumption
   reachable from the backend slice.
 
-Partial staging is deliberately unsupported in this slice: staging works on
-whole files until the diff-selection machinery moves behind the boundary.
+Partial staging and discard are supported: the screen selects diff lines, and
+the sidecar resolves them into the existing `DiffSelection` machinery against a
+certified diff basis so line numbers cannot drift between requests.
 
 ## Vertical slice
 
@@ -118,12 +119,14 @@ whole files until the diff-selection machinery moves behind the boundary.
 - `repository-session.ts` holds the screen's state (status, busy, error, last
   commit) and reaches the backend only through a narrow requester interface.
 - `sidecar-app.tsx` subscribes to that session; it has no Git or Node logic.
-- `bridge.ts` adapts a host-provided `window.desktopSidecar` link, and
-  `index.tsx` reads the repository from `?path=`.
+- `bridge.ts` adapts a host-provided `window.desktopSidecar` link and chooses
+  the repository from `window.desktopSidecarPath` (native host) or `?path=`
+  (browser dev host).
 
-Build it with `npm run compile:sidecar`, which writes `out/sidecar`. The config
-uses `target: 'web'`, so importing `fs`, `path`, or `electron` fails the build;
-the output is roughly 1 MB including React.
+Build it with `npm run compile:sidecar`, which writes `out/sidecar` (about
+2.2 MB including source maps; `sidecar.js` is ~1 MB including React). The
+config uses `target: 'web'`, so importing `fs`, `path`, or `electron` fails the
+build.
 
 The host still has to provide the sidecar link. In a Tauri window that becomes
 a pair of Tauri commands. For development, `script/sidecar-host.ts` serves the
@@ -154,6 +157,11 @@ native host to install the same global itself.
   `window.desktopSidecar`, buffering response lines that arrive before the
   renderer subscribes. `tauri.html` loads it before the renderer bundle, just
   like the dev page loads `dev-bridge.js`.
+- If the sidecar cannot start, the setup still opens the window and injects the
+  reason as `window.desktopSidecarHostError`; the renderer shows it. Requests
+  made after the sidecar stops return an error instead of waiting forever, and
+  `RunEvent::Exit` kills the child explicitly (the child dies ~110 ms after the
+  window closes in the measured runs).
 - The sidecar is spawned from the TypeScript entry with Node and `tsx` in
   development. A packaged build must provide a sidecar executable through
   `GITHUB_DESKTOP_SIDECAR`; bundling the sidecar (Node SEA, external binary, or
@@ -168,12 +176,27 @@ npm run tauri:dev -- --path /path/to/repository
 The Rust shell builds against Tauri 2.13 and was run under WSLg: the window
 opens, the sidecar starts, and a `repository.status` request from the renderer
 made the full round trip through `sidecar_send` and back as a `sidecar-line`
-event. Set `GITHUB_DESKTOP_TRACE_SIDECAR=1` to log both directions to stderr.
-Without dugite's bundled Git, set `LOCAL_GIT_DIRECTORY` to a system Git tree so
-the sidecar can run `git`. `icons/icon.png` is required because the app context
-embeds it; per-platform icons are still needed before packaging, and a packaged
-build must set `GITHUB_DESKTOP_SIDECAR` to a sidecar executable until bundling
-is decided.
+event. Set `GITHUB_DESKTOP_TRACE_SIDECAR=1` to log both directions to stderr,
+and `GITHUB_DESKTOP_TRACE_DOM=1` to log the visible page text whenever it
+changes — that is how the rendered screen is verified where screenshots are not
+possible. Without dugite's bundled Git, set `LOCAL_GIT_DIRECTORY` to a system
+Git tree so the sidecar can run `git`.
+
+Icons and bundle metadata are in place: `tauri icon` generated the PNG/ICNS/ICO
+set and Windows Store logos, and `tauri.conf.json` lists the five platform
+icons plus category, publisher, and descriptions. `npm run tauri:build` (Tauri
+CLI 2.13.1) produces a Linux deb:
+
+| Artifact | Size |
+| --- | --- |
+| deb installer | 3.52 MiB |
+| installed payload | 10.27 MiB |
+| release binary | ~11 MB |
+| Electron runtime only (`electron/dist`) | 284 MiB |
+
+The payload does not include the Node sidecar: that is the remaining packaging
+cost until the sidecar is bundled or replaced by Rust, and it makes the 10.27
+MiB a lower bound.
 
 ## Decision
 
