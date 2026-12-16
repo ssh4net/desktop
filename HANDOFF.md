@@ -1,356 +1,161 @@
-# Handoff: Chromium-free GitHub Desktop (Tauri + Node sidecar)
+# Handoff: Chromium-free GitHub Desktop (Tauri + Rust Syscall Bridge)
 
 ## Goal and constraints
 
-- Replace the ~1.6 GB Electron+Chromium app with a Tauri shell and a Node
-  sidecar backend, in stages.
-- Chosen path: finish extracting the backend into the sidecar, then swap the
-  Electron window for Tauri, then port backend operations to Rust incrementally.
+- De-bloat GitHub Desktop: remove bundled Chromium (~284 MiB runtime) and
+  bundled Git (`dugite`) in favor of Tauri's system WebView and the system
+  `git` executable, without shipping a bundled Node runtime.
+- Preserve the real GitHub Desktop business logic (`AppStore`, `Dispatcher`,
+  Dexie IndexedDB stores, `lib/git/*` parsers/workflows, and React UI) rather
+  than rewriting it from scratch.
 - Do not break the existing Electron app while migrating.
-- Renderer IPC goes through an injectable transport seam, not direct
-  `ipcRenderer`.
-- Sidecar reuses the existing `app/src/lib/git` layer; it does not reimplement
-  Git. Sidecar runs Git local-only (no keychain, no hook proxy); `createCommit`
-  has `useHookProxy?: boolean` (default true keeps Electron behavior).
-- Web build uses `target: 'web'` so any Node/Electron import fails the build.
-- Local commits only, one focused commit per step, no coauthors, no push.
+- Local commits only, one focused commit per step, no co-authors, no push.
 
 ## Current work
 
-### DONE — Step 3: full-UI port, part 1 (main window and history)
+### DONE — Architecture pivot & Stage 1–3: Tauri + Rust Syscall Bridge running the real GitHub Desktop UI (2026-12-16)
 
-Completed: 2026-12-16.
+Why we pivoted away from the Node sidecar + custom UI rewrite:
 
-Priority change: the transport seam and sidecar are ready, so the UI port moves
-to the front. The untouched Electron renderer cannot simply run in Tauri —
-GitHub Desktop runs Git inside the renderer, so the webview would have to reroute
-the whole Git layer anyway. Continue the original plan (screens on the sidecar
-protocol), but port the real main-window layout now instead of growing the
-preview screen piecemeal.
+- Auditing `app/src/ui`, `app/src/lib`, and `app/src/models` showed that ~95%
+  of GitHub Desktop's business logic is already browser-native JS/TS (Dexie
+  IndexedDB, `localStorage`, `fetch`, React UI, Git output parsers).
+- Moving `AppStore` into a Node sidecar was blocked by browser APIs anyway,
+  and shipping a Node sidecar would reintroduce a ~95 MB V8/Node runtime only
+  to throw it away later.
+- Actual Node/Electron runtime coupling across the entire renderer reduces to
+  a narrow syscall surface: `dugite`'s `exec()` in `app/src/lib/git/core.ts`,
+  22 async `fs/promises` ops (only 4 sync FS calls total, none blocking core
+  flows), `child_process`, `electron` (3 runtime renderer files), `keytar`
+  (1 file), and `os`/`crypto`/pure-JS stdlib shims.
 
-What changed:
+What landed:
 
-- `repository.history` in the sidecar (`app/src/sidecar/git-service.ts`,
-  `server.ts`), reusing `lib/git/log.ts` and returning serializable commits
-  (sha, short sha, summary, body without co-authors, author name, ISO date).
-- `RepositorySession` now has a `view` (`changes`/`history`), a `history` list,
-  a `selectedCommit`, and a `commit(summary, description)` that joins them with
-  a blank line. `refresh()` reloads whichever tab is active, and a commit
-  invalidates the cached history.
-- `sidecar-app.tsx` is now the real main-window shape rather than the preview:
-  title bar (app name, repository path, branch, Refresh), Changes/History tabs,
-  and a two-pane body (sidebar: changed files plus summary/description/commit
-  form; detail: line-selectable diff or the selected commit's details).
-- `_sidecar.scss` reworked for the chrome, using the app's design tokens.
-- Tests: history through the sidecar against a real repository (summary, body,
-  author, date), and session tests for loading/selecting history, refreshing
-  while on the History tab, and summary + description commit messages.
-- Verified in the real window: DOM trace shows the title bar, both tabs, the
-  clean-tree sidebar, the commit button, and the branch resolving to `main`
-  once the sidecar answers. Debug build; `generate_context!` embeds the web
-  assets, so a webpack rebuild alone is not enough — `cargo build` is required.
+1. **Rust syscall core (`src-tauri/src/`)**:
+   - `process_bridge.rs`: resolves system `git` (`GITHUB_DESKTOP_GIT` or
+     `PATH`, no bundled `dugite`), exposes fast one-shot `proc_exec` and
+     streaming `proc_spawn` / `proc_stdin` / `proc_kill` (emitting `proc-chunk`
+     and `proc-exit` events), and cleans up active children on `RunEvent::Exit`.
+   - `fs_bridge.rs`: implements all 22 async `fs/promises` operations plus
+     `fs_read_slice` (for partial reads / `createReadStream`), returning
+     structured POSIX errno codes (`ENOENT`, `EEXIST`, `EACCES`, etc.) and
+     resolving the virtual `/__app__` asset root.
+   - `host_bridge.rs`: startup OS/env bootstrap (`window.__TAURI_HOST_INFO__`),
+     `host_get_path`, `host_open_external`, `host_open_path`,
+     `host_show_item_in_folder`, `host_move_to_trash`, `host_clipboard_write`,
+     `host_guid_get`/`save`, `host_window_action`, `host_which`,
+     `host_open_dialog`, `host_keyring_get`/`set`/`delete`, and tracing
+     commands (`trace_dom`, `trace_console`).
+   - `lib.rs`: removed the Node sidecar process completely; injects
+     `__TAURI_HOST_INFO__`, WebKitGTK `setImmediate` and `requestIdleCallback`
+     polyfills, and optional DOM/console tracing.
+2. **Web-target shims & build (`app/src/tauri-shims/`, `app/webpack.tauri.ts`)**:
+   - Compiles the **real** `app/src/ui/index.tsx` and CodeMirror
+     `app/src/highlighter/index.ts` Web Worker under `target: 'web'` into
+     `out/tauri/`.
+   - Aliases `dugite` (keeping dugite's pure-JS `GitError` / `parseError` and
+     routing `exec`/`spawn` to Rust system `git`), `fs`/`fs/promises`,
+     `child_process`, `electron` (`ipcRenderer`, `shell`, `webUtils`,
+     `clipboard`), `keytar`, `which`, `os`, `path`, `url` (resolving
+     `/__app__` assets against `window.location.href`), `crypto` (pure-JS
+     SHA-1/SHA-256 + Web Crypto `randomBytes`/`randomUUID`), `stream`,
+     `stream/promises`, `async_hooks`, `timers`, `net`, `util`, `querystring`,
+     `assert`, `buffer`, `process`, and stubs for optional/platform-only
+     modules (`@github/copilot-sdk`, `desktop-notifications`,
+     `desktop-trampoline`, `registry-js`, `app-path`, `fs-admin`).
+   - Trimmed `choosealicense.com` copy down to `_licenses/` only (~588 KB
+     instead of 14 MB).
+   - Added npm scripts `compile:tauri` and `compile:tauri:prod`; switched
+     `tauri:dev`, `tauri:build`, and `src-tauri/tauri.conf.json` to
+     `out/tauri`.
 
-Checks: 41 sidecar/session/host tests pass, `tsc` clean, ESLint clean,
-Prettier applied, `cargo build` succeeds.
+### Verified end-to-end on the release binary (2026-12-16)
 
-Still missing versus the original (next parts of the UI port): grouped change
-sections and per-file icons, the real diff rendering (syntax highlighting,
-image/binary diffs, context menus, whitespace toggle), History detail with
-changed-file list and compare, branch menu and repository list, commit options
-(co-authors, signing, hooks), undo commit, stash/tags/submodules/LFS, and
-remotes (fetch/pull/push/auth).
+Launched `./src-tauri/target/release/github-desktop --path /tmp/tauri-smoke`
+against a real Git repository (branch `main`, 1 initial commit `b82dad5`,
+modified `hello.ts`) under WSLg with `GITHUB_DESKTOP_TRACE_DOM=1`:
 
-### DONE — Phase A: a runnable, measurable shell (completed 2026-12-16)
+- **Real Welcome screen** renders cleanly on fresh start (`Welcome to GitHub
+  Desktop ... Sign in to GitHub.com / Sign in to GitHub Enterprise / Skip this
+  step`) with global `git config` succeeding.
+- **Real repository open + Changes + Diff**: DOM trace showed
+  `Current repository tauri-smoke`, `Current branch main`, `Changes 1`,
+  `1 changed file hello.ts Modified included`, `Commit 1 file to main`,
+  `Undo`, and the real diff (`@@ -1,2 +1,3 @@`, `- hello world`,
+  `+ hello tauri`, `line two`, `+ line three`).
+- **Real History tab**: clicking History rendered `Initial commit`,
+  `Test User`, `b82dad5`, `+2 -0`, `1 changed file hello.ts`, and the commit
+  diff (`@@ -0,0 +1,2 @@`, `+ hello world`, `+ line two`).
 
-A1 — lifecycle and failures:
-
-- The window opens even when the sidecar cannot start; the Rust setup records
-  the reason, injects `window.desktopSidecarHostError`, and the renderer shows
-  an error screen instead of an empty page. Requests after a crash return "The
-  sidecar stopped unexpectedly".
-- `RunEvent::Exit` now stops the sidecar explicitly (`SidecarHost::stop`), so
-  closing the window no longer relies on stdin EOF. Measured: the child is gone
-  ~110 ms after close, in both the debug and the release binary, and both exit.
-- `GITHUB_DESKTOP_TRACE_DOM=1` logs the visible page text (through a `trace_dom`
-  command) whenever it changes. That is how the UI was verified under WSLg,
-  where every window captures as black: the trace showed
-  `Refresh /tmp/sidecar-smoke main Changed files 0 … to main`.
-
-A1 verification: forced a missing sidecar (`GITHUB_DESKTOP_SIDECAR=/nonexistent/…`)
-twice and both runs rendered "The repository backend could not start" with the
-spawn error; closing the window with `WM_DELETE_WINDOW` exited the app and the
-PID-based check saw the sidecar die in 116 ms.
-
-A2 — packaging surface:
-
-- Generated the full icon set with `tauri icon` (32/64/128/128@2x, ICNS, ICO,
-  Windows Store logos; the Android/iOS sets were removed) and listed the five
-  platform icons in `tauri.conf.json`, together with bundle metadata (category,
-  publisher, descriptions, copyright).
-- Added `@tauri-apps/cli` 2.13.1 as a dev dependency and an `npm run tauri:build`
-  script; `npm run tauri:dev` still uses `cargo run`.
-
-A3 — measured size (Linux x86_64, release, Tauri 2.13.1):
+### Measured release size (Linux x86_64, self-contained, NO Node, NO bundled Git)
 
 | Artifact | Size |
 | --- | --- |
-| `.deb` installer | 3.6 MB (3.52 MiB) |
-| Installed payload | 10.27 MiB |
-| Release binary | 11 MB |
-| Web assets (`out/sidecar`) | 2.2 MiB |
-| Electron runtime only (`node_modules/electron/dist`) | 284 MiB |
+| `.deb` installer (`GitHub Desktop_0.1.0_amd64.deb`) | **5.06 MiB** |
+| Installed payload (`dpkg-deb` `Installed-Size`) | **12.66 MiB** (`12960` KiB) |
+| Standalone release binary (`github-desktop`) | **13 MB** |
+| Embedded production web assets (`out/tauri`) | **6.1 MB** (`renderer.js` 4.13 MiB minified + 57 CodeMirror modes 380 KiB + static assets) |
+| Electron runtime only (`node_modules/electron/dist`) | 284 MiB (full packaged app ~1.6 GB) |
 
-This payload is the shell plus the web bundle; the Node sidecar is **not**
-included yet, so it is a lower bound on what shipping needs until the sidecar
-is packaged or replaced by Rust. Even the whole Electron runtime alone is ~28x
-larger than this installed payload.
+Unlike the earlier Phase A shell measurement, this **5.06 MiB `.deb` / 12.66 MiB
+installed payload is complete** — it runs the full GitHub Desktop UI &
+business logic directly with no external Node sidecar and no bundled Git.
 
-### DONE — Step 2: Tauri shell scaffold (completed 2026-12-16)
+## How to build and run
 
-Implemented in `fe6e3f2de3`:
+```bash
+# Development build
+npm run compile:tauri
+WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 \
+  cargo run --manifest-path src-tauri/Cargo.toml -- --path /path/to/repo
 
-- `src-tauri/`: Cargo manifest, `build.rs`, `tauri.conf.json` (Tauri 2,
-  `withGlobalTauri`, `frontendDist: ../out/sidecar`), capability
-  `capabilities/default.json`, `src/main.rs`, `src/lib.rs`, and
-  `icons/icon.ico` copied from the product icon (`icons/icon.png` added in
-  `9f4d70e57b`, because the app context embeds that file).
-- `lib.rs` starts the sidecar in setup, exposes `sidecar_send` (writes one
-  request line to stdin), and a reader thread emits each stdout line as the
-  `sidecar-line` event. The window loads `tauri.html`; `--path <repo>` is
-  serialized safely and injected as `window.desktopSidecarPath`. In development
-  the sidecar is `node --import tsx app/src/sidecar/main.ts` from the project
-  root; a packaged build must set `GITHUB_DESKTOP_SIDECAR` (bundling still
-  open).
-- `app/src/ui/sidecar/host/tauri-bridge.ts` (webpack entry `tauri-bridge`) adapts
-  `window.__TAURI__` (`withGlobalTauri`) to `window.desktopSidecar`, buffering
-  `sidecar-line` payloads until the renderer subscribes.
-- `app/static/sidecar-tauri.html` → `out/sidecar/tauri.html` loads
-  `tauri-bridge.js` before the renderer; production `index.html` stays clean.
-- `readRepositoryPath(search, hostPath?)` falls back to the host path.
-- npm scripts `tauri:dev` and `tauri:check`; docs updated in
-  `docs/technical/removing-chromium.md`.
-
-Verification done here:
-
-- `tsc` (app + script) clean; ESLint/Prettier clean; `npm run compile:sidecar`
-  emits `tauri-bridge.js` and `tauri.html`.
-- 39 tests pass, including new `createTauriBridge` tests (request send,
-  event forwarding, buffering before subscribe) and host-path fallback tests.
-- `tauri.conf.json` validates against `tauri-utils` 2.11 `Config`.
-- `cargo fmt --check` clean. After installing the WebKitGTK 4.1 development
-  packages (Ubuntu 24.04: `libwebkit2gtk-4.1-dev`,
-  `libjavascriptcoregtk-4.1-dev`, `libsoup-3.0-dev`, `libgtk-3-dev`,
-  `libayatana-appindicator3-dev`, `librsvg2-dev`, etc.), native `cargo check`
-  and `cargo build` pass against Tauri 2.13.1.
-
-### Runtime verification of the window (2026-12-16)
-
-`src-tauri/target/debug/github-desktop --path /tmp/sidecar-smoke` under WSLg:
-
-- The 1000x700 window opens, the Node sidecar starts as a child, and the
-  process stays up.
-- Adding the trace switch (`GITHUB_DESKTOP_TRACE_SIDECAR=1`, commit
-  `0c3ca27713`) proved the full path end to end. The renderer's first request
-  and the sidecar's reply were both logged:
-  ```
-  window -> sidecar: {"id":1,"method":"repository.status","params":{"path":"/tmp/sidecar-smoke"}}
-  sidecar -> window: {"id":1,"result":{"branch":"main","head":"7d2162ad…","files":[]}}
-  ```
-  So the bundle loads, `window.__TAURI__` is reachable from `tauri-bridge.js`,
-  `sidecar_send` reaches the process, and `sidecar-line` events reach the
-  renderer.
-- `LOCAL_GIT_DIRECTORY=/tmp/dugite-system` is required here because dugite's
-  bundled Git was never downloaded (`npm ci --ignore-scripts`); without it the
-  sidecar answers with a Git ENOENT error (still a valid round trip).
-- WSLg needs no X server, but the window produced Mesa EGL/DRI3 warnings; it ran
-  with `WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1`.
-- Pixel-level verification is still impossible here: `ffmpeg`/x11grab captures
-  a black frame for every window under WSLg, including a plain `xmessage`
-  window, so this is a capture limitation rather than an app failure. Use the
-  trace switch, or check the UI on a normal desktop session.
-
-Still open for this shell:
-
-- Sidecar packaging: `GITHUB_DESKTOP_SIDECAR` accepts one executable with no
-  arguments, so a packaged app needs a self-contained sidecar binary (Node SEA,
-  externalBin, or similar). This is now the dominant shipping cost.
-- Windows and macOS bundles are configured but untested; only the Linux deb was
-  built here.
-- Visually confirm the rendered screen on a machine with a capturable display
-  (the DOM trace substitutes here).
-
-## Branch state
-
-Working branch: `tauri-migration` (local only, 21 commits ahead of
-`origin/development`, base `55215bf2b2`). Nothing pushed.
-
-Commits on this branch, oldest first:
-
-1. `9395c4f637` refactor: route renderer IPC through a transport interface.
-2. `c535db4751` feat: add IPC filesystem channels for a Node-free renderer
-   (`app/src/lib/fs-ipc.ts`, `app/src/main-process/ipc-fs.ts`, contract test).
-3. `03a4be213e` docs: document the Chromium-free renderer blocker.
-4. `a0b1658114` feat: add a Node sidecar for local repository operations
-   (open/status/stage/commit, line protocol, globals, local-only Git).
-5. `cd9227ce56` fix: read the commit SHA for a repository's first commit.
-6. `dc9afdb478` feat: add a client for the sidecar protocol.
-7. `ea6d2701b6` docs: record the sidecar boundary and its findings.
-8. `e042bf7cff` feat: add a sidecar-backed repository screen
-   (`RepositorySession`, `SidecarApp`, bridge, `webpack.sidecar.ts`).
-9. `ec1d860de4` docs: describe the sidecar-backed screen.
-10. `5d9bb47931` feat: serve the sidecar screen in a browser for development.
-11. `dbe40f8ca0` docs: explain how to open the sidecar screen.
-12. `413f02a2df` feat: stage and discard individual lines in the sidecar.
-13. `7d896534a8` docs: add a handoff for the Tauri migration.
-14. `fe6e3f2de3` feat: add a Tauri shell for the sidecar-backed screen.
-15. docs: document the Tauri shell (adds the Tauri shell section to
-    `docs/technical/removing-chromium.md` and updates this handoff).
-16. `9f4d70e57b` fix: provide the icon PNG Tauri embeds in the app context.
-17. `0c3ca27713` feat: trace sidecar traffic from the shell.
-18. docs: record the Tauri window verification and the trace switch.
-19. fix: harden the shell lifecycle and surface sidecar failures (error screen,
-    explicit stop on exit, DOM trace).
-20. build: bundle the Tauri shell with generated icons and the Tauri CLI
-    (`@tauri-apps/cli`, `tauri:build`).
-21. docs: record the Phase A results and the first bundle size.
-
-Two pre-existing dirty entries must stay unstaged: `app/static/common/gitignore`
-and `gemoji` (submodule). A repo-local `core.autocrlf input` fixed a whole-tree
-dirty state.
-
-## What works now
-
-### Sidecar backend
-
-- `app/src/sidecar/protocol.ts`: `SidecarRequest` union, typed method results,
-  `IFileSelection` (`{ path, lines? }`), `IFileDiff` / `IDiffLine`. Line numbers
-  are 1-based diff line numbers as returned by `repository.diff`.
-- `app/src/sidecar/git-service.ts`: local-only Git operations —
-  `repository.open`, `repository.status`, `repository.diff`,
-  `repository.stage`, `repository.discard`, `repository.commit`. Partial
-  staging/discard resolve line numbers into the existing `DiffSelection` and
-  use `stageFiles` / `discardChangesFromSelection` with a certified diff basis.
-  Whole-file discard restores from the index or removes untracked files. Commit
-  reads the full SHA with `rev-parse HEAD`.
-- `app/src/sidecar/server.ts`: request dispatcher; failures become error
-  responses.
-- `app/src/sidecar/client.ts`: `SidecarClient`, `SidecarError`,
-  `ISidecarConnection`. `stdio-connection.ts`: `spawnSidecar`.
-- `app/src/sidecar/main.ts` (imports `./globals` first, queues requests),
-  `app/src/sidecar/globals.ts` (Webpack globals, placeholders, minimal
-  `location`).
-
-### Sidecar-backed screen
-
-- `app/src/ui/sidecar/repository-session.ts`: screen state and commands behind
-  `ISidecarRequester` — refresh, open file diff, toggle/select lines, stage
-  selected, discard selected, stage/discard whole file, stage all, commit.
-- `app/src/ui/sidecar/sidecar-app.tsx`: React view — file list with open/stage/
-  discard, diff pane with per-line checkboxes and select all/none/stage
-  selected/discard selected, commit form. Discards use `window.confirm`.
-- `app/src/ui/sidecar/bridge.ts`: `window.desktopSidecar` adapter,
-  `readRepositoryPath`. `index.tsx`: slice entry with `?path=`.
-- `app/styles/ui/_sidecar.scss`: preview styles (used by `webpack.sidecar.ts`).
-
-### Browser dev host
-
-- `script/sidecar-host.ts`: serves built bundle, spawns sidecar, bridges via
-  server-sent events (responses) and POST (requests). Dependency-free, same
-  shape as planned Tauri commands.
-- `script/sidecar-dev-server.ts`: CLI; `npm run start:sidecar -- <repo>`.
-- `app/src/ui/sidecar/host/dev-bridge.ts` + `app/static/sidecar-dev.html`:
-  browser bridge loaded before the renderer; output `dev.html` alongside the
-  host-facing `index.html`.
-
-Run it:
-
-```
-npm run compile:sidecar
-npm run start:sidecar -- /path/to/repository
-# open http://localhost:5180/ (redirects to dev.html?path=...)
+# Production release + .deb bundle
+npm run tauri:build
 ```
 
-## Verification (in this environment)
+Tracing flags (useful under WSLg where window capture is black):
 
-- `npx tsc --noEmit -p tsconfig.json` passes; `npx tsc -p script/tsconfig.json`
-  passes.
-- `npx eslint --rulesdir ./eslint-rules ...` and
-  `npx prettier --check ...` clean.
-- `npm run compile:sidecar` succeeds (`out/sidecar`, target `web`, no Node core
-  requires).
-- Tests (need `LOCAL_GIT_DIRECTORY=/tmp/dugite-system`):
-  ```
-  LOCAL_GIT_DIRECTORY=/tmp/dugite-system node script/test.mjs \
-    app/test/unit/sidecar-test.ts \
-    app/test/unit/sidecar-client-test.ts \
-    app/test/unit/sidecar-partial-test.ts \
-    app/test/unit/ui/sidecar \
-    script/sidecar-host-test.ts
-  ```
-  Result: 39 pass, 0 fail. Covers sidecar service, partial stage/discard,
-  client, session (unit + real process), bridge (browser + Tauri), IPC
-  contract, host server, and a real sidecar through HTTP.
-- Manual HTTP smoke test of the dev server round-tripped a real status request.
-- Rust shell: `cargo fmt --check` clean, config validates against
-  `tauri-utils` 2.11, native `cargo check`/`cargo build` pass, and the window
-  was run under WSLg; see "Runtime verification of the window" above.
-- Phase A: the failure screen was verified twice; with a child PID check the
-  sidecar dies ~110 ms after the window closes (debug and release). The DOM
-  trace showed the loaded repository (`main`, clean, `/tmp/sidecar-smoke`).
-- `npm run tauri:build` produced
-  `src-tauri/target/release/bundle/deb/GitHub Desktop_0.1.0_amd64.deb` (3.52 MiB;
-  10.27 MiB installed). The release binary was run with a sidecar wrapper through
-  `GITHUB_DESKTOP_SIDECAR` and made the same round trip.
+- `GITHUB_DESKTOP_TRACE_DOM=1`: logs visible page text on change.
+- `GITHUB_DESKTOP_TRACE_CONSOLE=1`: forwards renderer `console.error`/warnings
+  and uncaught exceptions to stderr (enabled by default in debug builds).
+- `GITHUB_DESKTOP_GIT=/path/to/git`: overrides system `git` lookup.
 
-## Environment notes and blockers
+## Environment notes
 
-- Node here is 20.20.2; repo requires >=22.12.0. The existing Git test suite
-  fails on `fs.promises.glob` — environmental, unrelated to these changes.
-- WebKitGTK 4.1 development packages are installed (Ubuntu 24.04) and crates.io
-  is reachable, so native `cargo check`/`cargo build` work. WSLg runs the
-  window without an X server.
-- No browser here, and WSLg screenshots are black for every window (x11grab
-  limitation), so UI checks use the sidecar trace switch and the DOM trace
-  (`GITHUB_DESKTOP_TRACE_DOM=1`) rather than pixels.
-- Dugite's bundled Git was never downloaded (`npm ci --ignore-scripts`); use
-  `LOCAL_GIT_DIRECTORY=/tmp/dugite-system` (stub tree pointing at system git:
-  `/usr/lib/git-core`, `/tmp/dugite-system/etc/gitconfig`).
-- `desktop-notifications` was built manually so `tsc` can resolve it.
-- Static import chain from the Git layer reaches UI (`lib/git/core.ts` →
-  `managed-commit-identity` → `models/account` → `lib/api` → `lib/http` →
-  `ui/lib/app-proxy` → `ui/main-process-proxy`, reads `__DARWIN__` at module
-  scope); `models/formatting-preferences.ts` reads `location.href` on load.
+- Two pre-existing dirty entries must stay unstaged: `app/static/common/gitignore`
+  and `gemoji` (submodule).
+- System Git (`/usr/bin/git`, 2.43.0) is used directly; `LOCAL_GIT_DIRECTORY`
+  is no longer needed for Tauri.
+- Under WSLg, run with `WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1`.
 
-## Next steps
+## Next steps (Stage 4 — Native Parity & Cleanup)
 
-1. **UI port, part 2 — real Changes view**: replace the plain changed-file list
-   and diff with the actual `app/src/ui/changes` components (grouped sections,
-   file icons, commit form with summary/description/avatar, diff rendering with
-   syntax highlighting and image/binary support). This is the step that makes
-   the Tauri window look like GitHub Desktop; feed the existing components from
-   `RepositorySession` through a store adapter instead of reimplementing them.
-2. **UI port, part 3 — History**: commit details with the changed-file list for
-   the selected commit (`getCommitDiff` in the sidecar), compare, and the
-   undo-commit affordance.
-3. **Sidebar and app chrome**: repository list/add/clone, branch menu, stash
-   button, undo/redo, toolbar and app menu wiring.
-4. **Sidecar packaging**: decide how the Node sidecar ships with the app (Node
-   SEA, Tauri `externalBin`, bundled runtime) and make the Rust `sidecar_command`
-   resolve it in release builds instead of requiring
-   `GITHUB_DESKTOP_SIDECAR`. Until then the 10.27 MiB payload is a lower bound.
-5. **Cross-platform bundles**: build and run the Windows and macOS bundles;
-   only the Linux deb was produced here. Add version/metadata decisions
-   (`0.1.0`, `com.github.GitHubClient`).
-6. **More backend operations**: branches/checkout, remotes/fetch/pull/push
-   (these need auth/credential strategy beyond local-only), merge/rebase,
-   tags, stashes, submodules.
-7. **Remaining screens**: preferences, onboarding, notifications, updates.
-8. **Rust port (incremental)**: replace sidecar methods with Rust
-   implementations behind the same protocol, keeping the sidecar as fallback
-   until parity.
-9. **Remove Electron** entry points once Tauri reaches feature parity.
+1. **Retire legacy Node sidecar prototype**: remove `app/src/sidecar/`,
+   `app/src/ui/sidecar/`, `app/webpack.sidecar.ts`, `script/sidecar-*.ts`,
+   `app/src/lib/fs-ipc.ts`, and `app/src/main-process/ipc-fs.ts` once no
+   longer needed.
+2. **Native menus & context menus**: wire Tauri native app menu (`Menu` /
+   `MenuItem` dispatching `menu-event`) and right-click context menus
+   (`show-contextual-menu`).
+3. **Native file/folder dialogs**: replace the Linux `zenity` fallback in
+   `host_open_dialog` / `show-save-dialog` with `tauri-plugin-dialog` (or
+   `rfd`) for cross-platform dialogs.
+4. **Remotes, Auth & Hooks**:
+   - Upgrade `host_keyring_*` from `0600` file storage to the OS keyring via
+     the Rust `keyring` crate.
+   - Implement OAuth deep-link callback (`x-github-client://` -> `url-action`).
+   - Add a lightweight Rust credential helper / askpass & Git hook runner
+     (replacing `desktop-trampoline` and `net` server).
+5. **External editors, shells, notifications & file watching**:
+   - Wire `tauri-plugin-notification` for `desktop-notifications`.
+   - Implement `fs.watch` via Rust `notify` crate so external working-tree
+     edits refresh automatically without manual focus/refresh.
+   - Copy `emoji.json` into `out/tauri` (optional) so emoji autocomplete loads
+     without the `readEmoji` warning.
+6. **Cross-platform verification**: build and test Windows (WebView2) and
+   macOS (WKWebView) bundles; fix any platform CSS or path quirks.
+7. **Remove Electron** entry points once Tauri reaches full daily-driver parity.
 
 ## Reference docs in repo
 
-- `docs/technical/removing-chromium.md`: design note, sidecar boundary,
-  vertical slice, dev host instructions, chosen path.
+- `docs/technical/removing-chromium.md`: architectural decision and evolution.

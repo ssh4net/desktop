@@ -198,11 +198,30 @@ The payload does not include the Node sidecar: that is the remaining packaging
 cost until the sidecar is bundled or replaced by Rust, and it makes the 10.27
 MiB a lower bound.
 
-## Decision
+## Decision (updated 2026-12-16): Tauri + Rust Syscall Bridge
 
-Backend extraction (option A) is the chosen path:
+Auditing the full renderer (`app/src/ui`, `app/src/lib`, `app/src/models`)
+showed that nearly all of GitHub Desktop's business logic is already
+browser-native (Dexie IndexedDB, `localStorage`, `fetch`, React UI, and Git
+output parsers), while its actual OS/Node surface is narrow (`dugite`'s
+`exec()` in `app/src/lib/git/core.ts`, 22 async `fs/promises` ops,
+`child_process`, 3 runtime `electron` files, `keytar`, and `os`/`crypto`/stdlib
+shims).
 
-- A: commit to backend extraction; start with the API boundary and one
-  vertical slice (for example repository status and commit).
-- B: commit to a Rust client; treat this repository as a reference.
-- C: keep Electron and optimize packaging and Git distribution.
+Instead of shipping a ~95 MB Node sidecar and rewriting the UI/stores around a
+new RPC protocol, we pivoted to hosting the **real** GitHub Desktop renderer
+(`app/src/ui/index.tsx` + CodeMirror highlighter) directly inside Tauri under
+`target: 'web'` (`app/webpack.tauri.ts` + `app/src/tauri-shims/`), backed by
+Rust syscall commands in `src-tauri/src/` (`fs_bridge.rs`, `process_bridge.rs`
+using system `git`, and `host_bridge.rs`).
+
+Measured self-contained Linux x86_64 release build (no Chromium, no Node
+runtime, no bundled Git):
+
+| Artifact | Size |
+| --- | --- |
+| `.deb` installer | **5.06 MiB** |
+| Installed payload (`Installed-Size`) | **12.66 MiB** |
+| Release binary (`github-desktop`) | **13 MB** |
+| Embedded production web assets (`out/tauri`) | **6.1 MB** |
+| Electron runtime only (`electron/dist`) | 284 MiB |
