@@ -121,7 +121,7 @@ export function createReadStream(
 export function createWriteStream(path: string): Writable {
   const chunks: Buffer[] = []
   const stream = new (class extends Writable {
-    protected override _write(
+    public override _write(
       chunk: Buffer | Uint8Array | string,
       enc: BufferEncoding | undefined,
       cb?: (err?: Error | null) => void
@@ -133,7 +133,7 @@ export function createWriteStream(path: string): Writable {
       )
       cb?.(null)
     }
-    protected override _final(cb: () => void): void {
+    public override _final(cb: () => void): void {
       promises
         .writeFile(path, Buffer.concat(chunks))
         .then(() => cb())

@@ -215,7 +215,7 @@ class Hash extends Writable {
     return this
   }
 
-  protected override _write(
+  public override _write(
     chunk: Buffer | Uint8Array | string,
     encoding: BufferEncoding | undefined,
     cb?: (err?: Error | null) => void

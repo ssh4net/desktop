@@ -1,8 +1,255 @@
 import { EventEmitter } from 'events'
 import { getHostInfo, tauriInvoke } from './tauri-core'
 import * as fsPromises from './fs-promises'
+import { showDomContextMenu } from './context-menu'
+import { menuFromElectronMenu } from '../models/app-menu'
+import { buildDefaultMenu } from '../main-process/menu/build-default-menu'
+import type { IMenuItemState } from '../lib/menu-update'
+import type { MenuLabelsEvent } from '../models/menu-labels'
 
 const ipcEmitter = new EventEmitter()
+
+interface IVirtualMenuItem {
+  id: string
+  label: string
+  type: 'normal' | 'separator' | 'submenu' | 'checkbox' | 'radio'
+  enabled: boolean
+  visible: boolean
+  checked: boolean
+  accelerator?: string
+  role?: string
+  submenu?: IVirtualMenu
+  click?: (menuItem: IVirtualMenuItem, browserWindow: BrowserWindow) => void
+}
+
+interface IVirtualMenu {
+  items: IVirtualMenuItem[]
+}
+
+export class BrowserWindow {
+  public static getAllWindows(): BrowserWindow[] {
+    return [virtualMainWindow]
+  }
+
+  public static getFocusedWindow(): BrowserWindow | null {
+    return virtualMainWindow
+  }
+
+  public readonly webContents = {
+    zoomFactor: 1,
+    isDestroyed: () => false,
+    send: (channel: string, ...args: any[]) => {
+      ipcEmitter.emit(channel, {}, ...args)
+    },
+    isDevToolsOpened: () => false,
+    toggleDevTools: () => {},
+    reload: () => {
+      if (typeof window !== 'undefined') {
+        window.location.reload()
+      }
+    },
+  }
+
+  public isVisible(): boolean {
+    return true
+  }
+
+  public show(): void {
+    tauriInvoke('host_window_action', { action: 'focus' }).catch(() => {})
+  }
+
+  public isFullScreen(): boolean {
+    return (
+      typeof document !== 'undefined' && Boolean(document.fullscreenElement)
+    )
+  }
+
+  public setFullScreen(flag: boolean): void {
+    if (typeof document === 'undefined') {
+      return
+    }
+    if (flag) {
+      document.documentElement.requestFullscreen?.().catch(() => {})
+    } else if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {})
+    }
+  }
+}
+
+const virtualMainWindow = new BrowserWindow()
+
+const roleDefaultLabels: Record<string, string> = {
+  undo: '&Undo',
+  redo: '&Redo',
+  cut: 'Cu&t',
+  copy: '&Copy',
+  paste: '&Paste',
+  selectAll: 'Select &all',
+  reload: '&Reload',
+  toggleDevTools: '&Toggle Developer Tools',
+  togglefullscreen: 'Toggle &Full Screen',
+  quit: 'E&xit',
+  close: '&Close',
+  minimize: '&Minimize',
+}
+
+let autoMenuIdCounter = 0
+
+function normalizeMenuItems(
+  template: ReadonlyArray<any>,
+  idMap: Map<string, IVirtualMenuItem>
+): IVirtualMenu {
+  const items: IVirtualMenuItem[] = []
+
+  for (const raw of template) {
+    const hasSubmenu = Array.isArray(raw.submenu)
+    const type: IVirtualMenuItem['type'] =
+      raw.type ?? (hasSubmenu ? 'submenu' : 'normal')
+    const id: string =
+      raw.id ??
+      (raw.role ? `role-${raw.role}` : `auto-menu-item-${++autoMenuIdCounter}`)
+    const label: string =
+      raw.label ??
+      (raw.role ? roleDefaultLabels[raw.role] ?? String(raw.role) : '')
+    const submenu = hasSubmenu
+      ? normalizeMenuItems(raw.submenu, idMap)
+      : undefined
+
+    const item: IVirtualMenuItem = {
+      id,
+      label,
+      type,
+      enabled: raw.enabled !== false,
+      visible: raw.visible !== false,
+      checked: Boolean(raw.checked),
+      accelerator: raw.accelerator,
+      role: raw.role,
+      submenu,
+      click: typeof raw.click === 'function' ? raw.click : undefined,
+    }
+
+    idMap.set(id, item)
+    items.push(item)
+  }
+
+  return { items }
+}
+
+let activeMenu: IVirtualMenu | null = null
+let activeMenuItems = new Map<string, IVirtualMenuItem>()
+let currentMenuLabels: MenuLabelsEvent = {
+  selectedShell: null,
+  selectedExternalEditor: null,
+  askForConfirmationOnRepositoryRemoval: true,
+  askForConfirmationOnForcePush: true,
+  askForConfirmationWhenStashingAllChanges: true,
+  isChangesFilterVisible: true,
+}
+const menuStateOverrides = new Map<string, IMenuItemState>()
+
+export const Menu = {
+  buildFromTemplate: (template: ReadonlyArray<any>): IVirtualMenu => {
+    const idMap = new Map<string, IVirtualMenuItem>()
+    return normalizeMenuItems(template, idMap)
+  },
+  setApplicationMenu: (menu: IVirtualMenu | null) => {
+    activeMenu = menu
+  },
+  getApplicationMenu: () => activeMenu,
+}
+
+function applyMenuStateOverrides(): void {
+  for (const [id, state] of menuStateOverrides.entries()) {
+    const item = activeMenuItems.get(id)
+    if (!item) {
+      continue
+    }
+    if (state.enabled !== undefined) {
+      item.enabled = state.enabled
+    }
+  }
+}
+
+function rebuildAppMenu(): void {
+  try {
+    autoMenuIdCounter = 0
+    const built = buildDefaultMenu(currentMenuLabels) as unknown as IVirtualMenu
+    const idMap = new Map<string, IVirtualMenuItem>()
+    const indexItems = (menu: IVirtualMenu) => {
+      for (const item of menu.items) {
+        idMap.set(item.id, item)
+        if (item.submenu) {
+          indexItems(item.submenu)
+        }
+      }
+    }
+    indexItems(built)
+    activeMenu = built
+    activeMenuItems = idMap
+    applyMenuStateOverrides()
+  } catch (err) {
+    console.error('[tauri-menu] Failed to build default menu:', err)
+  }
+}
+
+function emitAppMenu(): void {
+  if (!activeMenu) {
+    rebuildAppMenu()
+  }
+  if (!activeMenu) {
+    ipcEmitter.emit('app-menu', {}, { items: [] })
+    return
+  }
+  try {
+    const serialized = menuFromElectronMenu(
+      activeMenu as unknown as Electron.Menu
+    )
+    ipcEmitter.emit('app-menu', {}, serialized)
+  } catch (err) {
+    console.error('[tauri-menu] Failed to serialize app menu:', err)
+    ipcEmitter.emit('app-menu', {}, { items: [] })
+  }
+}
+
+function executeMenuItemById(id: string): void {
+  const item = activeMenuItems.get(id)
+  if (!item || !item.enabled) {
+    return
+  }
+  if (item.click) {
+    item.click(item, virtualMainWindow)
+    return
+  }
+  switch (item.role) {
+    case 'quit':
+    case 'close':
+      tauriInvoke('host_window_action', { action: 'close' }).catch(() => {})
+      break
+    case 'minimize':
+      tauriInvoke('host_window_action', { action: 'minimize' }).catch(() => {})
+      break
+    case 'reload':
+      virtualMainWindow.webContents.reload()
+      break
+    case 'togglefullscreen':
+      virtualMainWindow.setFullScreen(!virtualMainWindow.isFullScreen())
+      break
+    case 'undo':
+    case 'redo':
+    case 'cut':
+    case 'copy':
+    case 'paste':
+    case 'selectAll':
+      try {
+        document.execCommand(item.role)
+      } catch {
+        // Ignore unsupported execCommand calls.
+      }
+      break
+    default:
+      break
+  }
+}
 
 async function handleInvoke(channel: string, args: any[]): Promise<any> {
   switch (channel) {
@@ -36,7 +283,7 @@ async function handleInvoke(channel: string, args: any[]): Promise<any> {
     case 'get-app-path':
       return '/__app__'
     case 'get-exec-path':
-      return getHostInfo().argv[0] ?? 'github-desktop'
+      return getHostInfo().argv[0] ?? 'github-desktop-lite'
     case 'get-app-architecture':
       return getHostInfo().arch
     case 'is-running-under-arm64-translation':
@@ -58,8 +305,7 @@ async function handleInvoke(channel: string, args: any[]): Promise<any> {
     case 'confirm-reveal-directory':
       return true
     case 'show-contextual-menu':
-      // Native context menu wiring is Stage 4; return null (no selection).
-      return null
+      return showDomContextMenu(args[0] ?? [])
     case 'is-window-focused':
       return tauriInvoke<boolean>('host_window_action', {
         action: 'is_focused',
@@ -73,7 +319,7 @@ async function handleInvoke(channel: string, args: any[]): Promise<any> {
         action: 'get_state',
       })
     case 'get-current-window-zoom-factor':
-      return 1
+      return virtualMainWindow.webContents.zoomFactor
     case 'open-external':
       return tauriInvoke<boolean>('host_open_external', { url: args[0] })
     case 'is-in-application-folder':
@@ -150,9 +396,30 @@ function handleSend(channel: string, args: any[]): void {
       tauriInvoke('host_show_item_in_folder', { path: args[0] }).catch(() => {})
       break
     case 'get-app-menu':
-      Promise.resolve().then(() => {
-        ipcEmitter.emit('app-menu', {}, { items: [] })
-      })
+      Promise.resolve().then(() => emitAppMenu())
+      break
+    case 'update-preferred-app-menu-item-labels':
+      currentMenuLabels = { ...currentMenuLabels, ...(args[0] ?? {}) }
+      rebuildAppMenu()
+      Promise.resolve().then(() => emitAppMenu())
+      break
+    case 'update-menu-state': {
+      const updates: ReadonlyArray<{ id: string; state: IMenuItemState }> =
+        args[0] ?? []
+      for (const entry of updates) {
+        const prev = menuStateOverrides.get(entry.id) ?? {}
+        menuStateOverrides.set(entry.id, { ...prev, ...entry.state })
+      }
+      if (!activeMenu) {
+        rebuildAppMenu()
+      } else {
+        applyMenuStateOverrides()
+      }
+      Promise.resolve().then(() => emitAppMenu())
+      break
+    }
+    case 'execute-menu-item-by-id':
+      executeMenuItemById(String(args[0] ?? ''))
       break
     case 'renderer-ready': {
       const argv = getHostInfo().argv
@@ -168,7 +435,6 @@ function handleSend(channel: string, args: any[]): void {
         }
       }
       if (repoPath) {
-        // Bypass first-run welcome when launched directly against a repository.
         try {
           localStorage.setItem('has-shown-welcome-flow', '1')
         } catch {}
@@ -182,15 +448,18 @@ function handleSend(channel: string, args: any[]): void {
       }
       break
     }
-    case 'update-menu-state':
-    case 'update-preferred-app-menu-item-labels':
+    case 'set-window-zoom-factor':
+      virtualMainWindow.webContents.zoomFactor = Number(args[0] ?? 1)
+      break
+    case 'select-all-window-contents':
+      try {
+        document.execCommand('selectAll')
+      } catch {}
+      break
     case 'update-accounts':
     case 'set-native-theme-source':
     case 'update-window-background-color':
-    case 'set-window-zoom-factor':
     case 'dialog-did-open':
-    case 'select-all-window-contents':
-    case 'execute-menu-item-by-id':
     case 'uncaught-exception':
     case 'send-error-report':
     case 'resolved-image-token':
@@ -264,17 +533,6 @@ export const app = {
     kind === 'userData' ? getHostInfo().userDataDir : getHostInfo().homedir,
   getVersion: () => '0.1.0',
   getName: () => 'GitHub Desktop Lite',
-}
-
-export const Menu = {
-  buildFromTemplate: () => ({}),
-  setApplicationMenu: () => {},
-  getApplicationMenu: () => null,
-}
-
-export const BrowserWindow = {
-  getAllWindows: () => [],
-  getFocusedWindow: () => null,
 }
 
 // eslint-disable-next-line no-restricted-syntax

@@ -131,6 +131,7 @@ const rendererConfig: webpack.Configuration = {
       assert$: shim('assert'),
       stream$: shim('stream'),
       'stream/promises$': shim('stream-promises'),
+      string_decoder$: shim('string-decoder'),
       net$: shim('net'),
       timers$: shim('timers'),
       async_hooks$: shim('async-hooks'),
@@ -163,7 +164,6 @@ const rendererConfig: webpack.Configuration = {
       v8: false,
       readline: false,
       perf_hooks: false,
-      string_decoder: false,
     },
   },
   module: {

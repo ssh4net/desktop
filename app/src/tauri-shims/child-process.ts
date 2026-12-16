@@ -47,7 +47,7 @@ class StdinWritable extends Writable {
     super()
   }
 
-  protected override _write(
+  public override _write(
     chunk: Buffer | Uint8Array | string,
     _enc: BufferEncoding | undefined,
     cb?: (err?: Error | null) => void
@@ -56,7 +56,7 @@ class StdinWritable extends Writable {
     cb?.(null)
   }
 
-  protected override _final(cb: () => void): void {
+  public override _final(cb: () => void): void {
     this.onSend(undefined, true)
     cb()
   }
