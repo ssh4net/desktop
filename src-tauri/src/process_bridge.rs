@@ -166,8 +166,52 @@ impl ProcessManager {
     }
 }
 
+/// Strip Electron-only `desktop-trampoline` / `process-proxy` entries from
+/// `GIT_CONFIG_PARAMETERS` so system `git` uses the host's configured
+/// credential helper (e.g. Git Credential Manager) and runs repo hooks directly.
+fn sanitize_git_config_parameters(raw: &str) -> String {
+    let mut kept = Vec::new();
+    let mut chars = raw.chars().peekable();
+
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut token = String::new();
+        if ch == '\'' {
+            token.push(chars.next().unwrap());
+            for c in chars.by_ref() {
+                token.push(c);
+                if c == '\'' {
+                    break;
+                }
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                token.push(chars.next().unwrap());
+            }
+        }
+
+        let unquoted = token.trim_matches('\'');
+        let is_electron_helper = unquoted == "credential.helper="
+            || unquoted == "credential.helper=desktop"
+            || (unquoted.starts_with("core.hooksPath=") && unquoted.contains("desktop-git-hooks-"));
+
+        if !is_electron_helper && !token.is_empty() {
+            kept.push(token);
+        }
+    }
+
+    kept.join(" ")
+}
+
 fn build_command(req: &ProcExecRequest) -> (String, Command) {
-    let program = if req.is_git.unwrap_or(false) {
+    let is_git = req.is_git.unwrap_or(false);
+    let program = if is_git {
         resolve_system_git()
     } else {
         req.program.clone().unwrap_or_else(resolve_system_git)
@@ -191,12 +235,60 @@ fn build_command(req: &ProcExecRequest) -> (String, Command) {
 
     if let Some(env_map) = &req.env {
         for (k, v) in env_map {
-            // Never allow dugite's bundled-git env overrides to point at a
-            // nonexistent bundled directory when running system git.
-            if req.is_git.unwrap_or(false) && (k == "LOCAL_GIT_DIRECTORY" || k == "GIT_EXEC_PATH") {
-                cmd.env_remove(k);
-                continue;
+            if is_git {
+                // Never allow Electron/dugite bundled-git or trampoline overrides
+                // to break system git, system credential helpers, or repo hooks.
+                if matches!(
+                    k.as_str(),
+                    "LOCAL_GIT_DIRECTORY"
+                        | "GIT_EXEC_PATH"
+                        | "DESKTOP_PORT"
+                        | "DESKTOP_TRAMPOLINE_TOKEN"
+                        | "PROCESS_PROXY_PORT"
+                        | "PROCESS_PROXY_TOKEN"
+                ) {
+                    cmd.env_remove(k);
+                    continue;
+                }
+
+                // Strip empty GIT_ASKPASS or virtual-path SSH_ASKPASS overrides
+                // that came from Electron's desktop-trampoline.
+                if k == "GIT_ASKPASS" && v.as_deref().unwrap_or("").is_empty() {
+                    cmd.env_remove(k);
+                    continue;
+                }
+                if k == "SSH_ASKPASS" || k == "SSH_ASKPASS_REQUIRE" {
+                    let is_trampoline = v
+                        .as_deref()
+                        .map(|val| {
+                            val.contains("desktop-trampoline")
+                                || crate::fs_bridge::strip_virtual_app_prefix(val).is_some()
+                        })
+                        .unwrap_or(false);
+                    if is_trampoline || k == "SSH_ASKPASS_REQUIRE" {
+                        cmd.env_remove(k);
+                        continue;
+                    }
+                }
+
+                if k == "GIT_CONFIG_PARAMETERS" {
+                    match v {
+                        Some(val) => {
+                            let cleaned = sanitize_git_config_parameters(val);
+                            if cleaned.is_empty() {
+                                cmd.env_remove(k);
+                            } else {
+                                cmd.env(k, cleaned);
+                            }
+                        }
+                        None => {
+                            cmd.env_remove(k);
+                        }
+                    }
+                    continue;
+                }
             }
+
             match v {
                 Some(val) => {
                     cmd.env(k, val);
@@ -208,7 +300,7 @@ fn build_command(req: &ProcExecRequest) -> (String, Command) {
         }
     }
 
-    if req.is_git.unwrap_or(false) {
+    if is_git {
         cmd.env("GIT_TERMINAL_PROMPT", "0");
     }
 
@@ -482,4 +574,23 @@ pub fn proc_kill(manager: State<'_, Arc<ProcessManager>>, id: u64) -> Result<(),
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_git_config_parameters;
+
+    #[test]
+    fn strips_electron_credential_and_hook_overrides() {
+        assert_eq!(
+            sanitize_git_config_parameters("'credential.helper=' 'credential.helper=desktop'"),
+            ""
+        );
+        assert_eq!(
+            sanitize_git_config_parameters(
+                "'http.extraHeader=foo' 'credential.helper=' 'credential.helper=desktop' 'core.hooksPath=/tmp/desktop-git-hooks-123'"
+            ),
+            "'http.extraHeader=foo'"
+        );
+    }
 }
