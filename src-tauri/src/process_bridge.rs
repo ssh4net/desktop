@@ -179,8 +179,9 @@ fn build_command(req: &ProcExecRequest) -> (String, Command) {
     if let Some(cwd) = &req.cwd {
         if !cwd.is_empty() {
             // Repo-less git commands (e.g. `git config --global`) pass `__dirname`
-            // (`/__app__`), which is a virtual asset root rather than a real directory.
-            if cwd == "/__app__" || cwd.starts_with("/__app__/") {
+            // (`/__app__` or `\__app__`), which is a virtual asset root rather than
+            // a real directory on disk.
+            if crate::fs_bridge::strip_virtual_app_prefix(cwd).is_some() {
                 cmd.current_dir(crate::host_bridge::user_data_dir());
             } else {
                 cmd.current_dir(cwd);

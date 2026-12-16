@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "GitHub Desktop",
+  "productName": "GitHub Desktop Lite",
   "version": "0.1.0",
-  "identifier": "com.github.GitHubClient",
+  "identifier": "com.github.GitHubDesktopLite",
   "build": {
     "frontendDist": "../out/tauri",
     "beforeDevCommand": "npm run compile:tauri",

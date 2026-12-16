@@ -201,7 +201,73 @@ function makeWin32() {
   }
 
   function resolve(...paths: string[]): string {
-    return toBackslash(posixRef.resolve(...paths.map(toSlash)))
+    let resolvedDevice = ''
+    let resolvedTail = ''
+    let resolvedAbsolute = false
+
+    for (let i = paths.length - 1; i >= -1; i--) {
+      let p: string
+      if (i >= 0) {
+        p = paths[i]
+      } else if (!resolvedDevice) {
+        p = getHostInfo().cwd
+      } else {
+        p = `${resolvedDevice}\\`
+      }
+      if (!p) {
+        continue
+      }
+
+      const s = toSlash(p)
+      let device = ''
+      let isAbs = false
+      let tail = s
+
+      const uncMatch = /^(\/\/[^/]+\/[^/]+)(\/.*)?$/.exec(s)
+      const driveMatch = /^([a-zA-Z]:)(.*)$/.exec(s)
+      if (uncMatch) {
+        device = uncMatch[1]
+        isAbs = true
+        tail = uncMatch[2] || ''
+      } else if (driveMatch) {
+        device = driveMatch[1]
+        const rest = driveMatch[2]
+        isAbs = rest.startsWith('/')
+        tail = isAbs ? rest.slice(1) : rest
+      } else if (s.startsWith('/')) {
+        isAbs = true
+        tail = s.slice(1)
+      }
+
+      if (
+        device &&
+        resolvedDevice &&
+        device.toLowerCase() !== resolvedDevice.toLowerCase()
+      ) {
+        continue
+      }
+      if (!resolvedDevice && device) {
+        resolvedDevice = device
+      }
+      if (!resolvedAbsolute) {
+        resolvedTail = tail + (resolvedTail ? '/' + resolvedTail : '')
+        resolvedAbsolute = isAbs
+      }
+      if (resolvedDevice && resolvedAbsolute) {
+        break
+      }
+    }
+
+    const normTail = normalizeArray(
+      resolvedTail.split('/'),
+      !resolvedAbsolute
+    ).join('\\')
+
+    if (!resolvedDevice && !resolvedAbsolute) {
+      return normTail || '.'
+    }
+    const dev = toBackslash(resolvedDevice)
+    return `${dev}${resolvedAbsolute ? '\\' : ''}${normTail}`
   }
 
   function dirname(p: string): string {

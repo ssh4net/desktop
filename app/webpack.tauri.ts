@@ -206,6 +206,13 @@ const rendererConfig: webpack.Configuration = {
     }),
     new webpack.DefinePlugin({
       ...replacements,
+      __APP_NAME__: JSON.stringify('GitHub Desktop Lite'),
+      __DARWIN__:
+        "(typeof window !== 'undefined' && window.__TAURI_HOST_INFO__ && window.__TAURI_HOST_INFO__.platform === 'darwin')",
+      __WIN32__:
+        "(typeof window !== 'undefined' && window.__TAURI_HOST_INFO__ && window.__TAURI_HOST_INFO__.platform === 'win32')",
+      __LINUX__:
+        "(typeof window !== 'undefined' && window.__TAURI_HOST_INFO__ && window.__TAURI_HOST_INFO__.platform === 'linux')",
       __PROCESS_KIND__: JSON.stringify('ui'),
       __dirname: JSON.stringify('/__app__'),
       __filename: JSON.stringify('/__app__/renderer.js'),

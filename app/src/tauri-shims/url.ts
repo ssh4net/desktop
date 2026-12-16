@@ -5,14 +5,14 @@ export const URLSearchParams = globalThis.URLSearchParams
 
 export function pathToFileURL(filePath: string): URL {
   const normalized = filePath.replace(/\\/g, '/')
+  const stripped = /^[a-zA-Z]:\//.test(normalized)
+    ? normalized.slice(2)
+    : normalized
 
   // Assets resolved relative to `__dirname` (defined as `/__app__` in
   // `webpack.tauri.ts`) live inside Tauri's embedded `frontendDist`.
-  if (
-    normalized === APP_SENTINEL ||
-    normalized.startsWith(`${APP_SENTINEL}/`)
-  ) {
-    const rel = normalized.slice(APP_SENTINEL.length).replace(/^\/+/, '')
+  if (stripped === APP_SENTINEL || stripped.startsWith(`${APP_SENTINEL}/`)) {
+    const rel = stripped.slice(APP_SENTINEL.length).replace(/^\/+/, '')
     const base =
       typeof window !== 'undefined' && window.location?.href
         ? window.location.href
@@ -22,7 +22,11 @@ export function pathToFileURL(filePath: string): URL {
 
   const encoded = normalized
     .split('/')
-    .map(segment => encodeURIComponent(segment))
+    .map((segment, index) =>
+      index === 0 && /^[a-zA-Z]:$/.test(segment)
+        ? segment
+        : encodeURIComponent(segment)
+    )
     .join('/')
   const prefix = encoded.startsWith('/') ? 'file://' : 'file:///'
   return new globalThis.URL(`${prefix}${encoded}`)
@@ -30,7 +34,11 @@ export function pathToFileURL(filePath: string): URL {
 
 export function fileURLToPath(input: string | URL): string {
   const u = typeof input === 'string' ? new globalThis.URL(input) : input
-  return decodeURIComponent(u.pathname)
+  const decoded = decodeURIComponent(u.pathname)
+  if (/^\/[a-zA-Z]:\//.test(decoded)) {
+    return decoded.slice(1).replace(/\//g, '\\')
+  }
+  return decoded
 }
 
 export interface IUrlObject {

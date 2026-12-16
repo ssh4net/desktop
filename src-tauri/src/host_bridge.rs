@@ -57,11 +57,44 @@ fn os_release() -> String {
     "0.0.0".to_string()
 }
 
+/// Optional environment variable to keep all app data in a custom directory.
+const PORTABLE_DATA_ENV: &str = "GITHUB_DESKTOP_LITE_DATA_DIR";
+
+/// Resolve a portable data directory if `--portable`, `GITHUB_DESKTOP_LITE_DATA_DIR`,
+/// or a `portable-data` folder next to the executable is present.
+pub fn resolve_portable_data_dir() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var(PORTABLE_DATA_ENV) {
+        if !explicit.is_empty() {
+            let dir = PathBuf::from(explicit);
+            let _ = fs::create_dir_all(&dir);
+            return Some(dir);
+        }
+    }
+
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+
+    let portable_flag = std::env::args().skip(1).any(|a| a == "--portable");
+    if let Some(dir) = exe_dir {
+        let candidate = dir.join("portable-data");
+        if portable_flag || candidate.is_dir() {
+            let _ = fs::create_dir_all(&candidate);
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
 pub fn user_data_dir() -> PathBuf {
+    if let Some(portable) = resolve_portable_data_dir() {
+        return portable;
+    }
     let base = dirs::config_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("GitHub Desktop");
+    let dir = base.join("GitHub Desktop Lite");
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -185,6 +218,30 @@ pub async fn host_move_to_trash(path: String) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         {
             if let Ok(status) = Command::new("gio").args(["trash", &path]).status() {
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let script = r#"
+Add-Type -AssemblyName Microsoft.VisualBasic
+$p = $env:GITHUB_DESKTOP_TARGET_PATH
+if (Test-Path -LiteralPath $p -PathType Container) {
+  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
+} elseif (Test-Path -LiteralPath $p) {
+  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
+}
+"#;
+            if let Ok(status) = Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .env("GITHUB_DESKTOP_TARGET_PATH", &path)
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+            {
                 if status.success() {
                     return Ok(());
                 }
@@ -330,6 +387,50 @@ pub async fn host_open_dialog(req: OpenDialogRequest) -> Result<Option<String>, 
                 }
             }
         }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let script = if req.directory.unwrap_or(false) {
+                r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+if ($env:GITHUB_DESKTOP_DIALOG_TITLE) { $dlg.Description = $env:GITHUB_DESKTOP_DIALOG_TITLE }
+if ($env:GITHUB_DESKTOP_DIALOG_DIR) { $dlg.SelectedPath = $env:GITHUB_DESKTOP_DIALOG_DIR }
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.Write($dlg.SelectedPath)
+}
+"#
+            } else {
+                r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+if ($env:GITHUB_DESKTOP_DIALOG_TITLE) { $dlg.Title = $env:GITHUB_DESKTOP_DIALOG_TITLE }
+if ($env:GITHUB_DESKTOP_DIALOG_DIR) { $dlg.InitialDirectory = $env:GITHUB_DESKTOP_DIALOG_DIR }
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.Write($dlg.FileName)
+}
+"#
+            };
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-STA", "-Command", script])
+                .creation_flags(CREATE_NO_WINDOW);
+            if let Some(title) = req.title {
+                cmd.env("GITHUB_DESKTOP_DIALOG_TITLE", title);
+            }
+            if let Some(default_path) = req.default_path {
+                cmd.env("GITHUB_DESKTOP_DIALOG_DIR", default_path);
+            }
+            if let Ok(out) = cmd.output() {
+                if out.status.success() {
+                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !p.is_empty() {
+                        return Ok(Some(p));
+                    }
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = req;
         Ok(None)
     })

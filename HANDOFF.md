@@ -1,4 +1,4 @@
-# Handoff: Chromium-free GitHub Desktop (Tauri + Rust Syscall Bridge)
+# Handoff: GitHub Desktop Lite (Chromium-free Tauri + Rust Syscall Bridge)
 
 ## Goal and constraints
 
@@ -103,6 +103,8 @@ business logic directly with no external Node sidecar and no bundled Git.
 
 ## How to build and run
 
+### Linux / WSLg
+
 ```bash
 # Development build
 npm run compile:tauri
@@ -112,6 +114,28 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 \
 # Production release + .deb bundle
 npm run tauri:build
 ```
+
+### Windows (side-by-side / portable testing)
+
+`GitHub Desktop Lite` uses its own binary name (`github-desktop-lite.exe`),
+bundle identifier (`com.github.GitHubDesktopLite`), and data directory
+(`%APPDATA%\GitHub Desktop Lite`), so it coexists safely alongside official
+GitHub Desktop.
+
+```powershell
+# Build standalone portable .exe reusing prebuilt out\tauri:
+cargo build --release --manifest-path src-tauri\Cargo.toml
+
+# Run in fully portable mode (all app data + WebView2 profile in portable-data\):
+.\src-tauri\target\release\github-desktop-lite.exe --portable --path C:\path\to\repo
+
+# Or build Windows installers (.msi / NSIS .exe):
+npx tauri build
+```
+
+Portable mode activates automatically whenever `--portable` is passed,
+`GITHUB_DESKTOP_LITE_DATA_DIR` is set, or a `portable-data` folder exists next
+to the executable.
 
 Tracing flags (useful under WSLg where window capture is black):
 

@@ -263,7 +263,7 @@ export const app = {
   getPath: (kind: string) =>
     kind === 'userData' ? getHostInfo().userDataDir : getHostInfo().homedir,
   getVersion: () => '0.1.0',
-  getName: () => 'GitHub Desktop',
+  getName: () => 'GitHub Desktop Lite',
 }
 
 export const Menu = {

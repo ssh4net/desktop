@@ -1,13 +1,13 @@
 [package]
-name = "github-desktop"
+name = "github-desktop-lite"
 version = "0.1.0"
-description = "Chromium-free GitHub Desktop shell"
+description = "Lightweight Chromium-free GitHub Desktop shell"
 authors = ["GitHub, Inc."]
 edition = "2021"
 rust-version = "1.77"
 
 [lib]
-name = "github_desktop_lib"
+name = "github_desktop_lite_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

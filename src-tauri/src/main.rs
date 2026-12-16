@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    github_desktop_lib::run();
+    github_desktop_lite_lib::run();
 }

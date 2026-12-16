@@ -23,7 +23,7 @@ const processShim = Object.assign(emitter, {
   },
   pid: 1,
   ppid: 0,
-  title: 'GitHub Desktop',
+  title: 'GitHub Desktop Lite',
   browser: true,
   resourcesPath: '/__app__',
   cwd: () => currentDir,

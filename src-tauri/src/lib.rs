@@ -5,7 +5,7 @@ mod process_bridge;
 use std::sync::Arc;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-use crate::host_bridge::build_bootstrap_info;
+use crate::host_bridge::{build_bootstrap_info, resolve_portable_data_dir};
 use crate::process_bridge::ProcessManager;
 
 /// Environment variable that logs the rendered page text whenever it changes.
@@ -99,9 +99,15 @@ pub fn run() {
 
             let mut window =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .title("GitHub Desktop")
+                    .title("GitHub Desktop Lite")
                     .inner_size(1100.0, 720.0)
                     .initialization_script(bootstrap_script);
+
+            if let Some(portable_dir) = resolve_portable_data_dir() {
+                let webview_dir = portable_dir.join("webview");
+                let _ = std::fs::create_dir_all(&webview_dir);
+                window = window.data_directory(webview_dir);
+            }
 
             if tracing_console() {
                 window = window.initialization_script(CONSOLE_TRACE_SCRIPT);

@@ -113,12 +113,27 @@ fn metadata_to_stat(meta: &fs::Metadata) -> FsStatResult {
 
 const APP_VIRTUAL_ROOT: &str = "/__app__";
 
-fn resolve_virtual_path(path: &str) -> String {
-    if path == APP_VIRTUAL_ROOT || path.starts_with("/__app__/") {
-        let rel = path
+pub fn strip_virtual_app_prefix(path: &str) -> Option<String> {
+    let normalized = path.replace('\\', "/");
+    // Handle `/__app__`, `/__app__/...`, and Windows-resolved `C:/__app__/...`.
+    let candidate = if normalized.len() >= 2 && normalized.as_bytes()[1] == b':' {
+        &normalized[2..]
+    } else {
+        normalized.as_str()
+    };
+
+    if candidate == APP_VIRTUAL_ROOT || candidate.starts_with("/__app__/") {
+        let rel = candidate
             .strip_prefix(APP_VIRTUAL_ROOT)
             .unwrap_or("")
             .trim_start_matches('/');
+        return Some(rel.to_string());
+    }
+    None
+}
+
+fn resolve_virtual_path(path: &str) -> String {
+    if let Some(rel) = strip_virtual_app_prefix(path) {
         let base = if cfg!(debug_assertions) {
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
@@ -131,7 +146,11 @@ fn resolve_virtual_path(path: &str) -> String {
         if rel.is_empty() {
             return base.to_string_lossy().into_owned();
         }
-        return base.join(rel).to_string_lossy().into_owned();
+        let mut target = base;
+        for part in rel.split('/').filter(|s| !s.is_empty()) {
+            target.push(part);
+        }
+        return target.to_string_lossy().into_owned();
     }
     path.to_string()
 }
