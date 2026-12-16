@@ -12,6 +12,43 @@ export interface IFileChange {
   readonly selection: DiffSelectionType
 }
 
+/**
+ * A file to act on, optionally limited to some of its changed lines.
+ *
+ * `lines` are 1-based line numbers in the file's diff, as returned by
+ * `repository.diff`. Omitting them means every changed line in the file.
+ */
+export interface IFileSelection {
+  readonly path: string
+  readonly lines?: ReadonlyArray<number>
+}
+
+/** What a line in a file's diff represents. */
+export type DiffLineKind = 'Add' | 'Delete' | 'Context' | 'Hunk'
+
+/** One line of a file's diff. */
+export interface IDiffLine {
+  /** 1-based line number in the diff, used to select lines. */
+  readonly number: number
+  readonly kind: DiffLineKind
+  readonly text: string
+  /** Whether this line can be staged or discarded on its own. */
+  readonly includeable: boolean
+}
+
+/** A file's diff, in the form the renderer consumes. */
+export interface IFileDiff {
+  readonly path: string
+  readonly kind:
+    | 'text'
+    | 'large'
+    | 'binary'
+    | 'image'
+    | 'submodule'
+    | 'unrenderable'
+  readonly lines: ReadonlyArray<IDiffLine>
+}
+
 /** Serializable status of a repository working directory. */
 export interface IRepositoryStatus {
   readonly branch: string | null
@@ -46,10 +83,26 @@ export type SidecarRequest =
     }
   | {
       readonly id: number
+      readonly method: 'repository.diff'
+      readonly params: {
+        readonly path: string
+        readonly file: string
+      }
+    }
+  | {
+      readonly id: number
       readonly method: 'repository.stage'
       readonly params: {
         readonly path: string
-        readonly files: ReadonlyArray<string>
+        readonly files: ReadonlyArray<IFileSelection>
+      }
+    }
+  | {
+      readonly id: number
+      readonly method: 'repository.discard'
+      readonly params: {
+        readonly path: string
+        readonly files: ReadonlyArray<IFileSelection>
       }
     }
   | {
@@ -58,7 +111,7 @@ export type SidecarRequest =
       readonly params: {
         readonly path: string
         readonly message: string
-        readonly files: ReadonlyArray<string>
+        readonly files: ReadonlyArray<IFileSelection>
       }
     }
 
@@ -74,7 +127,9 @@ export type SidecarResponse =
 export type SidecarMethod =
   | 'repository.open'
   | 'repository.status'
+  | 'repository.diff'
   | 'repository.stage'
+  | 'repository.discard'
   | 'repository.commit'
 
 /** The parameters a method accepts, derived from the request union. */
@@ -87,7 +142,9 @@ export type SidecarParams<M extends SidecarMethod> = Extract<
 export interface ISidecarMethodResults {
   'repository.open': IRepositoryInfo
   'repository.status': IRepositoryStatus
+  'repository.diff': IFileDiff
   'repository.stage': IRepositoryStatus
+  'repository.discard': IRepositoryStatus
   'repository.commit': ICommitResult
 }
 

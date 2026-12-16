@@ -35,7 +35,7 @@ describe('sidecar repository service', () => {
     const staged = await handleSidecarRequest({
       id: 2,
       method: 'repository.stage',
-      params: { path: repository.path, files: ['hello.txt'] },
+      params: { path: repository.path, files: [{ path: 'hello.txt' }] },
     })
 
     assert.ok('result' in staged, 'expected repository.stage to succeed')
@@ -50,7 +50,7 @@ describe('sidecar repository service', () => {
       params: {
         path: repository.path,
         message: 'Add hello',
-        files: ['hello.txt'],
+        files: [{ path: 'hello.txt' }],
       },
     })
 

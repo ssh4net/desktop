@@ -1,6 +1,8 @@
 import { assertNever } from '../lib/fatal-error'
 import {
   commitRepository,
+  discardRepositoryFiles,
+  getFileDiff,
   getRepositoryStatus,
   openRepository,
   stageRepositoryFiles,
@@ -30,10 +32,25 @@ export async function handleSidecarRequest(
           result: await getRepositoryStatus(request.params.path),
         }
 
+      case 'repository.diff':
+        return {
+          id: request.id,
+          result: await getFileDiff(request.params.path, request.params.file),
+        }
+
       case 'repository.stage':
         return {
           id: request.id,
           result: await stageRepositoryFiles(
+            request.params.path,
+            request.params.files
+          ),
+        }
+
+      case 'repository.discard':
+        return {
+          id: request.id,
+          result: await discardRepositoryFiles(
             request.params.path,
             request.params.files
           ),

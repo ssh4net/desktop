@@ -37,14 +37,14 @@ describe('sidecar client', () => {
 
     const staged = await client.request('repository.stage', {
       path: repository.path,
-      files: ['hello.txt'],
+      files: [{ path: 'hello.txt' }],
     })
     assert.equal(staged.files[0].selection, 'All')
 
     const committed = await client.request('repository.commit', {
       path: repository.path,
       message: 'Add hello',
-      files: ['hello.txt'],
+      files: [{ path: 'hello.txt' }],
     })
     assert.match(committed.sha, /^[0-9a-f]{40}$/)
     assert.equal(committed.status.files.length, 0)

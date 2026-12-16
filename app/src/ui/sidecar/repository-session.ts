@@ -1,4 +1,7 @@
 import type {
+  IDiffLine,
+  IFileDiff,
+  IFileSelection,
   IRepositoryStatus,
   ISidecarMethodResults,
   SidecarMethod,
@@ -23,6 +26,10 @@ export interface IRepositorySessionState {
   readonly path: string
   /** Last status read from the sidecar, or null before the first one. */
   readonly status: IRepositoryStatus | null
+  /** Diff of the file opened for line selection, or null. */
+  readonly diff: IFileDiff | null
+  /** Lines of `diff` selected for staging or discarding. */
+  readonly selectedLines: ReadonlySet<number>
   /** True while a request is in flight. */
   readonly busy: boolean
   /** Message of the last failed operation, cleared by the next attempt. */
@@ -49,6 +56,8 @@ export class RepositorySession {
     this.state = {
       path,
       status: null,
+      diff: null,
+      selectedLines: new Set(),
       busy: false,
       error: null,
       lastCommit: null,
@@ -79,7 +88,7 @@ export class RepositorySession {
 
   /** Stage every changed file in full. */
   public async stageAll(): Promise<void> {
-    const files = this.state.status?.files.map(file => file.path) ?? []
+    const files = this.allFiles()
 
     if (files.length === 0) {
       this.update({ error: 'There are no changed files to stage' })
@@ -97,6 +106,133 @@ export class RepositorySession {
   }
 
   /**
+   * Load a file's diff so its lines can be picked one by one.
+   *
+   * Every line that can be staged starts out selected, which is what a file
+   * means when it is staged in full.
+   */
+  public async openFile(path: string): Promise<void> {
+    await this.run(async () => {
+      const diff = await this.client.request('repository.diff', {
+        path: this.state.path,
+        file: path,
+      })
+
+      this.update({ diff, selectedLines: selectableLines(diff) })
+    })
+  }
+
+  /** Close the open diff without touching the repository. */
+  public closeFile(): void {
+    if (this.state.diff === null) {
+      return
+    }
+
+    this.update({ diff: null, selectedLines: new Set() })
+  }
+
+  /** Select or deselect one line of the open diff. */
+  public toggleLine(lineNumber: number): void {
+    const diff = this.state.diff
+    if (diff === null) {
+      return
+    }
+
+    if (
+      !diff.lines.some(line => line.number === lineNumber && line.includeable)
+    ) {
+      return
+    }
+
+    const selectedLines = new Set(this.state.selectedLines)
+
+    if (selectedLines.has(lineNumber)) {
+      selectedLines.delete(lineNumber)
+    } else {
+      selectedLines.add(lineNumber)
+    }
+
+    this.update({ selectedLines })
+  }
+
+  /** Select every line that can be staged. */
+  public selectAllLines(): void {
+    const diff = this.state.diff
+    if (diff === null) {
+      return
+    }
+
+    this.update({ selectedLines: selectableLines(diff) })
+  }
+
+  /** Deselect every line. */
+  public selectNoLines(): void {
+    if (this.state.diff === null) {
+      return
+    }
+
+    this.update({ selectedLines: new Set() })
+  }
+
+  /** Stage only the selected lines of the open diff. */
+  public async stageSelected(): Promise<void> {
+    const selection = this.selection()
+    if (selection === null) {
+      return
+    }
+
+    await this.run(async () => {
+      const status = await this.client.request('repository.stage', {
+        path: this.state.path,
+        files: [selection],
+      })
+
+      await this.reload(selection.path, status)
+    })
+  }
+
+  /** Discard only the selected lines of the open diff. */
+  public async discardSelected(): Promise<void> {
+    const selection = this.selection()
+    if (selection === null) {
+      return
+    }
+
+    await this.run(async () => {
+      const status = await this.client.request('repository.discard', {
+        path: this.state.path,
+        files: [selection],
+      })
+
+      await this.reload(selection.path, status)
+    })
+  }
+
+  /** Stage one file in full. */
+  public async stageFile(path: string): Promise<void> {
+    await this.run(async () => {
+      const status = await this.client.request('repository.stage', {
+        path: this.state.path,
+        files: [{ path }],
+      })
+
+      await this.reload(path, status)
+    })
+  }
+
+  /** Discard one file in full, including deleting it when it is untracked. */
+  public async discardFile(path: string): Promise<void> {
+    await this.run(async () => {
+      const status = await this.client.request('repository.discard', {
+        path: this.state.path,
+        files: [{ path }],
+      })
+
+      await this.reload(path, status)
+    })
+  }
+
+  /**
    * Commit every changed file with the given message.
    *
    * Returns the new commit's SHA, or null if the commit failed. Failure is
@@ -109,7 +245,7 @@ export class RepositorySession {
       return null
     }
 
-    const files = this.state.status?.files.map(file => file.path) ?? []
+    const files = this.allFiles()
     if (files.length === 0) {
       this.update({ error: 'There are no changes to commit' })
       return null
@@ -122,10 +258,61 @@ export class RepositorySession {
         files,
       })
 
-      this.update({ status: result.status, lastCommit: result.sha })
+      this.update({
+        status: result.status,
+        diff: null,
+        selectedLines: new Set(),
+        lastCommit: result.sha,
+      })
 
       return result.sha
     })
+  }
+
+  private allFiles(): ReadonlyArray<IFileSelection> {
+    return this.state.status?.files.map(file => ({ path: file.path })) ?? []
+  }
+
+  /**
+   * The open diff as a request, or null after reporting why there is none.
+   *
+   * A selection with no lines would be a no-op request, so it is refused here
+   * rather than reported as an empty success.
+   */
+  private selection(): IFileSelection | null {
+    const diff = this.state.diff
+    if (diff === null) {
+      this.update({ error: 'Open a file to choose lines' })
+      return null
+    }
+
+    const lines = Array.from(this.state.selectedLines).sort((a, b) => a - b)
+    if (lines.length === 0) {
+      this.update({ error: 'Select at least one line' })
+      return null
+    }
+
+    return { path: diff.path, lines }
+  }
+
+  /**
+   * Take the status an operation returned and refresh the open diff from it.
+   *
+   * The file may be gone from the changed files entirely, in which case there
+   * is nothing left to show.
+   */
+  private async reload(path: string, status: IRepositoryStatus): Promise<void> {
+    if (!status.files.some(file => file.path === path)) {
+      this.update({ status, diff: null, selectedLines: new Set() })
+      return
+    }
+
+    const diff = await this.client.request('repository.diff', {
+      path: this.state.path,
+      file: path,
+    })
+
+    this.update({ status, diff, selectedLines: selectableLines(diff) })
   }
 
   private async run<T>(operation: () => Promise<T>): Promise<T | null> {
@@ -150,6 +337,15 @@ export class RepositorySession {
       listener(this.state)
     }
   }
+}
+
+/** Every line of a diff that can be staged or discarded on its own. */
+function selectableLines(diff: IFileDiff): ReadonlySet<number> {
+  return new Set(selectable(diff).map(line => line.number))
+}
+
+function selectable(diff: IFileDiff): ReadonlyArray<IDiffLine> {
+  return diff.lines.filter(line => line.includeable)
 }
 
 function describe(error: unknown): string {

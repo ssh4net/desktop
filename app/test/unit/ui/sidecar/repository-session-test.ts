@@ -97,7 +97,7 @@ describe('RepositorySession', () => {
     const stage = client.calls.find(call => call.method === 'repository.stage')
     assert.deepEqual(stage?.params, {
       path: '/repo',
-      files: ['a.txt', 'b.txt'],
+      files: [{ path: 'a.txt' }, { path: 'b.txt' }],
     })
     assert.equal(session.getState().status?.files.length, 0)
   })
@@ -139,7 +139,7 @@ describe('RepositorySession', () => {
     assert.deepEqual(commit?.params, {
       path: '/repo',
       message: 'Add a file',
-      files: ['a.txt'],
+      files: [{ path: 'a.txt' }],
     })
     assert.equal(session.getState().lastCommit, sha)
     assert.equal(session.getState().status?.files.length, 0)
@@ -190,4 +190,110 @@ describe('RepositorySession', () => {
 
     assert.equal(session.getState().busy, false)
   })
+
+  it('opens a diff with every changed line selected', async () => {
+    const client = new FakeRequester()
+    client.responses.set('repository.diff', fileDiff())
+    const session = new RepositorySession(client, '/repo')
+
+    await session.openFile('a.txt')
+
+    assert.equal(session.getState().diff?.path, 'a.txt')
+    assert.deepEqual(
+      Array.from(session.getState().selectedLines).sort(),
+      [3, 4]
+    )
+  })
+
+  it('toggles a line and ignores context lines', async () => {
+    const client = new FakeRequester()
+    client.responses.set('repository.diff', fileDiff())
+    const session = new RepositorySession(client, '/repo')
+
+    await session.openFile('a.txt')
+    session.toggleLine(3)
+    assert.deepEqual(Array.from(session.getState().selectedLines), [4])
+
+    session.toggleLine(1)
+    assert.deepEqual(Array.from(session.getState().selectedLines), [4])
+
+    session.toggleLine(4)
+    assert.deepEqual(Array.from(session.getState().selectedLines), [])
+  })
+
+  it('stages only the selected lines and reloads the diff', async () => {
+    const client = new FakeRequester()
+    client.responses.set('repository.diff', fileDiff())
+    client.responses.set('repository.stage', status(['a.txt']))
+    const session = new RepositorySession(client, '/repo')
+
+    await session.openFile('a.txt')
+    session.toggleLine(3)
+    await session.stageSelected()
+
+    const stage = client.calls.find(call => call.method === 'repository.stage')
+    assert.deepEqual(stage?.params, {
+      path: '/repo',
+      files: [{ path: 'a.txt', lines: [4] }],
+    })
+    assert.equal(client.calls.at(-1)?.method, 'repository.diff')
+    assert.deepEqual(
+      Array.from(session.getState().selectedLines).sort(),
+      [3, 4]
+    )
+  })
+
+  it('closes the diff when the file has no changes left', async () => {
+    const client = new FakeRequester()
+    client.responses.set('repository.diff', fileDiff())
+    client.responses.set('repository.discard', status([]))
+    const session = new RepositorySession(client, '/repo')
+
+    await session.openFile('a.txt')
+    await session.discardSelected()
+
+    const discard = client.calls.find(
+      call => call.method === 'repository.discard'
+    )
+    assert.deepEqual(discard?.params, {
+      path: '/repo',
+      files: [{ path: 'a.txt', lines: [3, 4] }],
+    })
+    assert.equal(session.getState().diff, null)
+    assert.equal(session.getState().status?.files.length, 0)
+  })
+
+  it('refuses to stage lines when none are selected', async () => {
+    const client = new FakeRequester()
+    client.responses.set('repository.diff', fileDiff())
+    const session = new RepositorySession(client, '/repo')
+
+    await session.openFile('a.txt')
+    session.selectNoLines()
+    await session.stageSelected()
+
+    assert.equal(
+      client.calls.filter(call => call.method === 'repository.stage').length,
+      0
+    )
+    assert.equal(session.getState().error, 'Select at least one line')
+  })
 })
+
+function fileDiff() {
+  return {
+    path: 'a.txt',
+    kind: 'text' as const,
+    lines: [
+      { number: 1, kind: 'Context' as const, text: 'same', includeable: false },
+      {
+        number: 2,
+        kind: 'Hunk' as const,
+        text: '@@ -1,2 +1,2 @@',
+        includeable: false,
+      },
+      { number: 3, kind: 'Delete' as const, text: 'old', includeable: true },
+      { number: 4, kind: 'Add' as const, text: 'new', includeable: true },
+    ],
+  }
+}
