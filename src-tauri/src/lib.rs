@@ -15,6 +15,14 @@ const SIDECAR_LINE_EVENT: &str = "sidecar-line";
 /// Environment variable that overrides how the sidecar is launched.
 const SIDECAR_COMMAND_ENV: &str = "GITHUB_DESKTOP_SIDECAR";
 
+/// Environment variable that logs the bridge traffic to stderr.
+const SIDECAR_TRACE_ENV: &str = "GITHUB_DESKTOP_TRACE_SIDECAR";
+
+/// Whether to log sidecar traffic, for debugging the shell's bridge.
+fn tracing() -> bool {
+    std::env::var_os(SIDECAR_TRACE_ENV).is_some()
+}
+
 /// The running sidecar and the pipe used to send it requests.
 struct Sidecar {
     stdin: Mutex<ChildStdin>,
@@ -36,6 +44,10 @@ impl Drop for Sidecar {
 /// sidecar's stdout.
 #[tauri::command]
 fn sidecar_send(state: State<'_, Sidecar>, line: String) -> Result<(), String> {
+    if tracing() {
+        eprintln!("window -> sidecar: {line}");
+    }
+
     let mut stdin = state
         .stdin
         .lock()
@@ -131,6 +143,9 @@ fn start_sidecar(app: tauri::AppHandle) -> Result<Sidecar, String> {
         for line in reader.lines() {
             match line {
                 Ok(line) => {
+                    if tracing() {
+                        eprintln!("sidecar -> window: {line}");
+                    }
                     let _ = app.emit(SIDECAR_LINE_EVENT, line);
                 }
                 Err(_) => break,
