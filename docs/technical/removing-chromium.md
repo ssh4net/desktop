@@ -140,6 +140,37 @@ repository selected. The dev page loads `dev-bridge.js` before the renderer so
 the link exists when the bundle starts; the production `index.html` expects the
 native host to install the same global itself.
 
+## Tauri shell
+
+`src-tauri/` is the first native shell for the sidecar-backed screen:
+
+- `src-tauri/src/lib.rs` starts the sidecar, exposes a `sidecar_send` command
+  that writes one request line to its stdin, and emits every stdout line as the
+  `sidecar-line` event. The window loads `tauri.html` with the repository from
+  `--path <repo>` injected as `window.desktopSidecarPath` (serialized safely,
+  because a window URL cannot be relied on to carry a path).
+- `app/src/ui/sidecar/host/tauri-bridge.ts` is built alongside the renderer as
+  `tauri-bridge.js`. It adapts Tauri's global API (`withGlobalTauri`) to
+  `window.desktopSidecar`, buffering response lines that arrive before the
+  renderer subscribes. `tauri.html` loads it before the renderer bundle, just
+  like the dev page loads `dev-bridge.js`.
+- The sidecar is spawned from the TypeScript entry with Node and `tsx` in
+  development. A packaged build must provide a sidecar executable through
+  `GITHUB_DESKTOP_SIDECAR`; bundling the sidecar (Node SEA, external binary, or
+  otherwise) is still open.
+
+Run it on a machine with Rust and the WebKitGTK development packages:
+
+```
+npm run tauri:dev -- --path /path/to/repository
+```
+
+The Rust shell type-checks against Tauri 2.13 (`cargo check`), but the window
+has not been run here: this environment lacks `webkit2gtk-4.1` and
+`javascriptcoregtk-4.1`. The manifest and config were validated against the
+Tauri 2 config schema; icons beyond `icons/icon.ico` (copied from the product
+asset) are needed before packaging.
+
 ## Decision
 
 Backend extraction (option A) is the chosen path:
