@@ -61,6 +61,7 @@ class CopyTauriStaticAssetsPlugin {
       'CopyTauriStaticAssetsPlugin',
       async () => {
         const staticOut = path.join(outputDir, 'static')
+        await fs.promises.rm(staticOut, { recursive: true, force: true })
         await fs.promises.mkdir(staticOut, { recursive: true })
 
         const commonDir = path.join(__dirname, 'static', 'common')
