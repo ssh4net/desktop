@@ -17,6 +17,49 @@
 
 ## Current work
 
+### DONE — Step 3: full-UI port, part 1 (main window and history)
+
+Completed: 2026-12-16.
+
+Priority change: the transport seam and sidecar are ready, so the UI port moves
+to the front. The untouched Electron renderer cannot simply run in Tauri —
+GitHub Desktop runs Git inside the renderer, so the webview would have to reroute
+the whole Git layer anyway. Continue the original plan (screens on the sidecar
+protocol), but port the real main-window layout now instead of growing the
+preview screen piecemeal.
+
+What changed:
+
+- `repository.history` in the sidecar (`app/src/sidecar/git-service.ts`,
+  `server.ts`), reusing `lib/git/log.ts` and returning serializable commits
+  (sha, short sha, summary, body without co-authors, author name, ISO date).
+- `RepositorySession` now has a `view` (`changes`/`history`), a `history` list,
+  a `selectedCommit`, and a `commit(summary, description)` that joins them with
+  a blank line. `refresh()` reloads whichever tab is active, and a commit
+  invalidates the cached history.
+- `sidecar-app.tsx` is now the real main-window shape rather than the preview:
+  title bar (app name, repository path, branch, Refresh), Changes/History tabs,
+  and a two-pane body (sidebar: changed files plus summary/description/commit
+  form; detail: line-selectable diff or the selected commit's details).
+- `_sidecar.scss` reworked for the chrome, using the app's design tokens.
+- Tests: history through the sidecar against a real repository (summary, body,
+  author, date), and session tests for loading/selecting history, refreshing
+  while on the History tab, and summary + description commit messages.
+- Verified in the real window: DOM trace shows the title bar, both tabs, the
+  clean-tree sidebar, the commit button, and the branch resolving to `main`
+  once the sidecar answers. Debug build; `generate_context!` embeds the web
+  assets, so a webpack rebuild alone is not enough — `cargo build` is required.
+
+Checks: 41 sidecar/session/host tests pass, `tsc` clean, ESLint clean,
+Prettier applied, `cargo build` succeeds.
+
+Still missing versus the original (next parts of the UI port): grouped change
+sections and per-file icons, the real diff rendering (syntax highlighting,
+image/binary diffs, context menus, whitespace toggle), History detail with
+changed-file list and compare, branch menu and repository list, commit options
+(co-authors, signing, hooks), undo commit, stash/tags/submodules/LFS, and
+remotes (fetch/pull/push/auth).
+
 ### DONE — Phase A: a runnable, measurable shell (completed 2026-12-16)
 
 A1 — lifecycle and failures:
@@ -280,28 +323,32 @@ npm run start:sidecar -- /path/to/repository
 
 ## Next steps
 
-1. **Visually confirm the screen** on a normal desktop (or through the WebKit
-   remote inspector). The shell now shows sidecar startup failures and stops
-   the child on close, so this is about layout and interaction, not plumbing.
-2. **Sidecar packaging**: decide how the Node sidecar ships with the app (Node
+1. **UI port, part 2 — real Changes view**: replace the plain changed-file list
+   and diff with the actual `app/src/ui/changes` components (grouped sections,
+   file icons, commit form with summary/description/avatar, diff rendering with
+   syntax highlighting and image/binary support). This is the step that makes
+   the Tauri window look like GitHub Desktop; feed the existing components from
+   `RepositorySession` through a store adapter instead of reimplementing them.
+2. **UI port, part 3 — History**: commit details with the changed-file list for
+   the selected commit (`getCommitDiff` in the sidecar), compare, and the
+   undo-commit affordance.
+3. **Sidebar and app chrome**: repository list/add/clone, branch menu, stash
+   button, undo/redo, toolbar and app menu wiring.
+4. **Sidecar packaging**: decide how the Node sidecar ships with the app (Node
    SEA, Tauri `externalBin`, bundled runtime) and make the Rust `sidecar_command`
    resolve it in release builds instead of requiring
    `GITHUB_DESKTOP_SIDECAR`. Until then the 10.27 MiB payload is a lower bound.
-3. **Cross-platform bundles**: build and run the Windows and macOS bundles;
+5. **Cross-platform bundles**: build and run the Windows and macOS bundles;
    only the Linux deb was produced here. Add version/metadata decisions
    (`0.1.0`, `com.github.GitHubClient`).
-4. **More backend operations**: history/log, branches/checkout, diff of
-   committed changes, remotes/fetch/pull/push (these need auth/credential
-   strategy beyond local-only), merge/rebase, tags, stashes, submodules.
-5. **More screens**: history list and commit details, branch menu, compare/diff
-   view, preferences. Continue the `RepositorySession` + protocol pattern so
-   the React UI stays backend-independent.
-6. **Renderer port**: move existing screens off `AppStore`/Electron renderer
-   imports one slice at a time, using the IPC transport seam from commit 1.
-7. **Rust port (incremental)**: after the Tauri shell works, replace sidecar
-   methods with Rust implementations behind the same protocol, keeping the
-   sidecar as fallback until parity.
-8. **Remove Electron** entry points once Tauri reaches feature parity.
+6. **More backend operations**: branches/checkout, remotes/fetch/pull/push
+   (these need auth/credential strategy beyond local-only), merge/rebase,
+   tags, stashes, submodules.
+7. **Remaining screens**: preferences, onboarding, notifications, updates.
+8. **Rust port (incremental)**: replace sidecar methods with Rust
+   implementations behind the same protocol, keeping the sidecar as fallback
+   until parity.
+9. **Remove Electron** entry points once Tauri reaches feature parity.
 
 ## Reference docs in repo
 

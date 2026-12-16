@@ -130,7 +130,7 @@ describe('RepositorySession', () => {
     const session = new RepositorySession(client, '/repo')
 
     await session.refresh()
-    const sha = await session.commit('  Add a file  ')
+    const sha = await session.commit('  Add a file  ', '  A longer body  ')
 
     assert.equal(sha, 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef')
     const commit = client.calls.find(
@@ -138,7 +138,7 @@ describe('RepositorySession', () => {
     )
     assert.deepEqual(commit?.params, {
       path: '/repo',
-      message: 'Add a file',
+      message: 'Add a file\n\nA longer body',
       files: [{ path: 'a.txt' }],
     })
     assert.equal(session.getState().lastCommit, sha)
@@ -151,14 +151,69 @@ describe('RepositorySession', () => {
     const session = new RepositorySession(client, '/repo')
 
     await session.refresh()
-    const sha = await session.commit('   ')
+    const sha = await session.commit('   ', 'A body with no summary')
 
     assert.equal(sha, null)
     assert.equal(
       client.calls.filter(call => call.method === 'repository.commit').length,
       0
     )
-    assert.equal(session.getState().error, 'Enter a commit message')
+    assert.equal(session.getState().error, 'Enter a commit summary')
+  })
+
+  it('loads the history and selects the newest commit', async () => {
+    const client = new FakeRequester()
+    client.responses.set('repository.history', {
+      commits: [
+        {
+          sha: 'bbbb',
+          shortSha: 'bbb',
+          summary: 'Second commit',
+          body: '',
+          author: 'Ada',
+          date: '2026-01-02T00:00:00.000Z',
+        },
+        {
+          sha: 'aaaa',
+          shortSha: 'aaa',
+          summary: 'First commit',
+          body: 'Details',
+          author: 'Grace',
+          date: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    })
+    const session = new RepositorySession(client, '/repo')
+
+    await session.showHistory()
+
+    assert.equal(session.getState().view, 'history')
+    assert.deepEqual(
+      client.calls.map(call => call.method),
+      ['repository.history']
+    )
+    assert.equal(session.getState().history?.length, 2)
+    assert.equal(session.getState().selectedCommit, 'bbbb')
+
+    session.selectCommit('aaaa')
+    assert.equal(session.getState().selectedCommit, 'aaaa')
+
+    session.showChanges()
+    assert.equal(session.getState().view, 'changes')
+  })
+
+  it('reloads the history through refresh while it is showing', async () => {
+    const client = new FakeRequester()
+    client.responses.set('repository.history', { commits: [] })
+    const session = new RepositorySession(client, '/repo')
+
+    await session.showHistory()
+    await session.refresh()
+
+    assert.deepEqual(
+      client.calls.map(call => call.method),
+      ['repository.history', 'repository.history']
+    )
   })
 
   it('reports a backend failure and clears busy', async () => {

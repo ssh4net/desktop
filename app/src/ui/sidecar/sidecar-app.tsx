@@ -1,5 +1,9 @@
 import * as React from 'react'
-import type { IDiffLine, IFileChange } from '../../sidecar/protocol'
+import type {
+  ICommitSummary,
+  IDiffLine,
+  IFileChange,
+} from '../../sidecar/protocol'
 import { RepositorySession } from './repository-session'
 
 export interface ISidecarAppProps {
@@ -39,22 +43,24 @@ class FileRow extends React.Component<IFileRowProps> {
           </span>
           <span className="sidecar-file-path">{file.path}</span>
         </button>
-        <button
-          type="button"
-          className="sidecar-file-action"
-          onClick={this.onStage}
-          disabled={disabled}
-        >
-          Stage
-        </button>
-        <button
-          type="button"
-          className="sidecar-file-action"
-          onClick={this.onDiscard}
-          disabled={disabled}
-        >
-          Discard
-        </button>
+        <span className="sidecar-file-actions">
+          <button
+            type="button"
+            className="sidecar-file-action"
+            onClick={this.onStage}
+            disabled={disabled}
+          >
+            Stage
+          </button>
+          <button
+            type="button"
+            className="sidecar-file-action"
+            onClick={this.onDiscard}
+            disabled={disabled}
+          >
+            Discard
+          </button>
+        </span>
       </li>
     )
   }
@@ -94,17 +100,49 @@ class DiffLineRow extends React.Component<IDiffLineRowProps> {
   }
 }
 
+interface ICommitRowProps {
+  readonly commit: ICommitSummary
+  readonly selected: boolean
+  readonly onSelect: (sha: string) => void
+}
+
+/** One entry in the history list. */
+class CommitRow extends React.Component<ICommitRowProps> {
+  private onSelect = () => this.props.onSelect(this.props.commit.sha)
+
+  public render() {
+    const { commit, selected } = this.props
+
+    return (
+      <li className={selected ? 'sidecar-commit active' : 'sidecar-commit'}>
+        <button
+          type="button"
+          className="sidecar-commit-select"
+          onClick={this.onSelect}
+          aria-pressed={selected}
+        >
+          <span className="sidecar-commit-summary">{commit.summary}</span>
+          <span className="sidecar-commit-meta">
+            {commit.author} · {formatDate(commit.date)}
+          </span>
+          <span className="sidecar-commit-sha">{commit.shortSha}</span>
+        </button>
+      </li>
+    )
+  }
+}
+
 /**
- * The first screen backed by the sidecar rather than a global store.
+ * The main window: one repository, shown as changes or history.
  *
- * It shows one repository: its branch, its changed files, and a commit form.
- * A file can be opened to stage or discard individual lines. Everything it
- * renders comes from `RepositorySession`, so it stays usable in a window
- * without Node integration.
+ * Everything it renders comes from `RepositorySession`, which reaches the
+ * backend through the sidecar protocol. The layout mirrors the real app: title
+ * bar, Changes/History tabs, and a sidebar next to the detail pane.
  */
 export function SidecarApp({ session }: ISidecarAppProps) {
   const [state, setState] = React.useState(session.getState())
-  const [message, setMessage] = React.useState('')
+  const [summary, setSummary] = React.useState('')
+  const [description, setDescription] = React.useState('')
 
   React.useEffect(() => {
     setState(session.getState())
@@ -116,9 +154,21 @@ export function SidecarApp({ session }: ISidecarAppProps) {
 
   const files = state.status?.files ?? []
   const branch = state.status?.branch ?? 'unknown'
-  const hasCommits = state.status?.head !== null
+  const selectedCommit =
+    state.history?.find(commit => commit.sha === state.selectedCommit) ?? null
 
   const onRefresh = React.useCallback(() => session.refresh(), [session])
+  const onShowChanges = React.useCallback(
+    () => session.showChanges(),
+    [session]
+  )
+  const onShowHistory = React.useCallback(() => {
+    session.showHistory()
+  }, [session])
+  const onSelectCommit = React.useCallback(
+    (sha: string) => session.selectCommit(sha),
+    [session]
+  )
   const onStageAll = React.useCallback(() => session.stageAll(), [session])
   const onOpenFile = React.useCallback(
     (path: string) => session.openFile(path),
@@ -163,38 +213,42 @@ export function SidecarApp({ session }: ISidecarAppProps) {
       session.discardSelected()
     }
   }, [session])
-  const onMessageChange = React.useCallback(
+  const onSummaryChange = React.useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>) =>
+      setSummary(event.target.value),
+    []
+  )
+  const onDescriptionChange = React.useCallback(
     (event: React.ChangeEvent<HTMLTextAreaElement>) =>
-      setMessage(event.target.value),
+      setDescription(event.target.value),
     []
   )
   const onCommit = React.useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {
       event.preventDefault()
 
-      if ((await session.commit(message)) !== null) {
-        setMessage('')
+      if (
+        (await session.commit(summary, description)) !== null &&
+        session.getState().error === null
+      ) {
+        setSummary('')
+        setDescription('')
       }
     },
-    [session, message]
+    [session, summary, description]
   )
 
   const diff = state.diff
-  const selectedCount = state.selectedLines.size
-  const noLinesSelected = selectedCount === 0
-  const includeableCount =
-    diff?.lines.filter(line => line.includeable).length ?? 0
 
   return (
     <div className="sidecar-app">
-      <header className="sidecar-header">
-        <div className="sidecar-identity">
-          <h1>GitHub Desktop</h1>
-          <p className="sidecar-subtitle">Sidecar preview</p>
-        </div>
+      <header className="sidecar-titlebar">
+        <span className="sidecar-app-name">GitHub Desktop</span>
+        <span className="sidecar-repository-path">{state.path}</span>
+        <span className="sidecar-branch">{branch}</span>
         <button
           type="button"
-          className="button-component"
+          className="sidecar-refresh"
           onClick={onRefresh}
           disabled={state.busy}
         >
@@ -202,13 +256,31 @@ export function SidecarApp({ session }: ISidecarAppProps) {
         </button>
       </header>
 
-      <section className="sidecar-repository">
-        <div className="sidecar-path">{state.path}</div>
-        <div className="sidecar-branch">
-          <span className="sidecar-branch-name">{branch}</span>
-          {!hasCommits && <span className="sidecar-note">No commits yet</span>}
-        </div>
-      </section>
+      <div className="sidecar-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={state.view === 'changes'}
+          className={
+            state.view === 'changes' ? 'sidecar-tab active' : 'sidecar-tab'
+          }
+          onClick={onShowChanges}
+        >
+          Changes
+          <span className="sidecar-tab-count">{files.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={state.view === 'history'}
+          className={
+            state.view === 'history' ? 'sidecar-tab active' : 'sidecar-tab'
+          }
+          onClick={onShowHistory}
+        >
+          History
+        </button>
+      </div>
 
       {state.error !== null && (
         <p className="sidecar-error" role="alert">
@@ -216,11 +288,96 @@ export function SidecarApp({ session }: ISidecarAppProps) {
         </p>
       )}
 
-      <main className="sidecar-changes">
-        <h2>
-          Changed files
-          <span className="sidecar-count">{files.length}</span>
-        </h2>
+      <div className="sidecar-body">
+        {state.view === 'changes' ? (
+          <ChangesView
+            files={files}
+            branch={branch}
+            busy={state.busy}
+            diff={diff}
+            selectedLines={state.selectedLines}
+            summary={summary}
+            description={description}
+            lastCommit={state.lastCommit}
+            onOpenFile={onOpenFile}
+            onStageFile={onStageFile}
+            onDiscardFile={onDiscardFile}
+            onStageAll={onStageAll}
+            onToggleLine={onToggleLine}
+            onSelectAll={onSelectAll}
+            onSelectNone={onSelectNone}
+            onStageSelected={onStageSelected}
+            onDiscardSelected={onDiscardSelected}
+            onCloseFile={onCloseFile}
+            onSummaryChange={onSummaryChange}
+            onDescriptionChange={onDescriptionChange}
+            onCommit={onCommit}
+          />
+        ) : (
+          <HistoryView
+            commits={state.history}
+            selected={selectedCommit}
+            onSelect={onSelectCommit}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+interface IChangesViewProps {
+  readonly files: ReadonlyArray<IFileChange>
+  readonly branch: string
+  readonly busy: boolean
+  readonly diff: {
+    readonly path: string
+    readonly lines: ReadonlyArray<IDiffLine>
+  } | null
+  readonly selectedLines: ReadonlySet<number>
+  readonly summary: string
+  readonly description: string
+  readonly lastCommit: string | null
+  readonly onOpenFile: (path: string) => void
+  readonly onStageFile: (path: string) => void
+  readonly onDiscardFile: (path: string) => void
+  readonly onStageAll: () => void
+  readonly onToggleLine: (lineNumber: number) => void
+  readonly onSelectAll: () => void
+  readonly onSelectNone: () => void
+  readonly onStageSelected: () => void
+  readonly onDiscardSelected: () => void
+  readonly onCloseFile: () => void
+  readonly onSummaryChange: (event: React.ChangeEvent<HTMLInputElement>) => void
+  readonly onDescriptionChange: (
+    event: React.ChangeEvent<HTMLTextAreaElement>
+  ) => void
+  readonly onCommit: (event: React.FormEvent<HTMLFormElement>) => void
+}
+
+function ChangesView(props: IChangesViewProps) {
+  const {
+    files,
+    branch,
+    busy,
+    diff,
+    selectedLines,
+    summary,
+    description,
+    lastCommit,
+  } = props
+
+  const includeableCount =
+    diff?.lines.filter(line => line.includeable).length ?? 0
+
+  return (
+    <>
+      <aside className="sidecar-sidebar">
+        <div className="sidecar-sidebar-header">
+          <h2>
+            Changed files
+            <span className="sidecar-count">{files.length}</span>
+          </h2>
+        </div>
 
         {files.length === 0 ? (
           <p className="sidecar-note">Working directory is clean.</p>
@@ -231,21 +388,67 @@ export function SidecarApp({ session }: ISidecarAppProps) {
                 key={file.path}
                 file={file}
                 active={diff !== null && diff.path === file.path}
-                disabled={state.busy}
-                onOpen={onOpenFile}
-                onStage={onStageFile}
-                onDiscard={onDiscardFile}
+                disabled={busy}
+                onOpen={props.onOpenFile}
+                onStage={props.onStageFile}
+                onDiscard={props.onDiscardFile}
               />
             ))}
           </ul>
         )}
 
-        {diff !== null && (
-          <section className="sidecar-diff">
+        <form className="sidecar-commit-form" onSubmit={props.onCommit}>
+          <input
+            className="sidecar-summary"
+            type="text"
+            value={summary}
+            placeholder="Summary"
+            aria-label="Commit summary"
+            onChange={props.onSummaryChange}
+            disabled={busy}
+          />
+          <textarea
+            className="sidecar-description"
+            value={description}
+            placeholder="Description"
+            aria-label="Commit description"
+            onChange={props.onDescriptionChange}
+            disabled={busy}
+          />
+          <div className="sidecar-commit-actions">
+            <button
+              type="button"
+              className="sidecar-secondary"
+              onClick={props.onStageAll}
+              disabled={busy || files.length === 0}
+            >
+              Stage all
+            </button>
+            <button
+              type="submit"
+              className="sidecar-primary"
+              disabled={busy || files.length === 0}
+            >
+              Commit to {branch}
+            </button>
+          </div>
+          {lastCommit !== null && (
+            <p className="sidecar-note">
+              Committed as <code>{lastCommit.slice(0, 7)}</code>
+            </p>
+          )}
+        </form>
+      </aside>
+
+      <section className="sidecar-detail">
+        {diff === null ? (
+          <p className="sidecar-empty">Select a file to see its diff.</p>
+        ) : (
+          <>
             <header className="sidecar-diff-header">
               <span className="sidecar-diff-path">{diff.path}</span>
               <span className="sidecar-note">
-                {selectedCount} of {includeableCount} lines selected
+                {selectedLines.size} of {includeableCount} lines selected
               </span>
             </header>
 
@@ -254,97 +457,131 @@ export function SidecarApp({ session }: ISidecarAppProps) {
                 <DiffLineRow
                   key={line.number}
                   line={line}
-                  selected={state.selectedLines.has(line.number)}
-                  disabled={state.busy}
-                  onToggle={onToggleLine}
+                  selected={selectedLines.has(line.number)}
+                  disabled={busy}
+                  onToggle={props.onToggleLine}
                 />
               ))}
             </ul>
 
-            <div className="sidecar-actions">
+            <div className="sidecar-diff-actions">
               <button
                 type="button"
-                className="button-component"
-                onClick={onSelectAll}
-                disabled={state.busy}
+                className="sidecar-secondary"
+                onClick={props.onSelectAll}
+                disabled={busy}
               >
                 Select all
               </button>
               <button
                 type="button"
-                className="button-component"
-                onClick={onSelectNone}
-                disabled={state.busy}
+                className="sidecar-secondary"
+                onClick={props.onSelectNone}
+                disabled={busy}
               >
                 Select none
               </button>
               <button
                 type="button"
-                className="button-component"
-                onClick={onStageSelected}
-                disabled={state.busy || noLinesSelected}
+                className="sidecar-primary"
+                onClick={props.onStageSelected}
+                disabled={busy || selectedLines.size === 0}
               >
                 Stage selected
               </button>
               <button
                 type="button"
-                className="button-component"
-                onClick={onDiscardSelected}
-                disabled={state.busy || noLinesSelected}
+                className="sidecar-secondary"
+                onClick={props.onDiscardSelected}
+                disabled={busy || selectedLines.size === 0}
               >
                 Discard selected
               </button>
               <button
                 type="button"
-                className="button-component"
-                onClick={onCloseFile}
-                disabled={state.busy}
+                className="sidecar-secondary"
+                onClick={props.onCloseFile}
+                disabled={busy}
               >
                 Close
               </button>
             </div>
-          </section>
+          </>
         )}
+      </section>
+    </>
+  )
+}
 
-        <form onSubmit={onCommit}>
-          <textarea
-            className="sidecar-message"
-            value={message}
-            placeholder="Summary"
-            aria-label="Commit summary"
-            onChange={onMessageChange}
-            disabled={state.busy}
-          />
-          <div className="sidecar-actions">
-            <button
-              type="button"
-              className="button-component"
-              onClick={onStageAll}
-              disabled={state.busy || files.length === 0}
-            >
-              Stage all
-            </button>
-            <button
-              type="submit"
-              className="button-component sidecar-commit"
-              disabled={state.busy || files.length === 0}
-            >
-              Commit all changes to {branch}
-            </button>
-          </div>
-        </form>
+interface IHistoryViewProps {
+  readonly commits: ReadonlyArray<ICommitSummary> | null
+  readonly selected: ICommitSummary | null
+  readonly onSelect: (sha: string) => void
+}
 
-        {state.lastCommit !== null && (
-          <p className="sidecar-note">
-            Committed as <code>{state.lastCommit.slice(0, 7)}</code>
-          </p>
+function HistoryView(props: IHistoryViewProps) {
+  const { commits, selected } = props
+
+  return (
+    <>
+      <aside className="sidecar-sidebar">
+        <div className="sidecar-sidebar-header">
+          <h2>History</h2>
+        </div>
+
+        {commits === null ? (
+          <p className="sidecar-note">Loading history…</p>
+        ) : commits.length === 0 ? (
+          <p className="sidecar-note">No commits yet.</p>
+        ) : (
+          <ul className="sidecar-commit-list">
+            {commits.map(commit => (
+              <CommitRow
+                key={commit.sha}
+                commit={commit}
+                selected={commit.sha === selected?.sha}
+                onSelect={props.onSelect}
+              />
+            ))}
+          </ul>
         )}
-      </main>
-    </div>
+      </aside>
+
+      <section className="sidecar-detail">
+        {selected === null ? (
+          <p className="sidecar-empty">Select a commit to see its details.</p>
+        ) : (
+          <article className="sidecar-commit-detail">
+            <h3>{selected.summary}</h3>
+            <p className="sidecar-commit-meta">
+              {selected.author} · {formatDate(selected.date)}
+            </p>
+            <p className="sidecar-commit-sha-full">
+              <code>{selected.sha}</code>
+            </p>
+            {selected.body.length > 0 && <pre>{selected.body}</pre>}
+          </article>
+        )}
+      </section>
+    </>
   )
 }
 
 /** Ask before doing something Git cannot undo. */
 function confirmDiscard(what: string): boolean {
   return window.confirm(`${what} This cannot be undone.`)
+}
+
+function formatDate(iso: string): string {
+  const date = new Date(iso)
+
+  return Number.isNaN(date.valueOf())
+    ? iso
+    : date.toLocaleString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      })
 }

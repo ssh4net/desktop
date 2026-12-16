@@ -1,4 +1,5 @@
 import type {
+  ICommitSummary,
   IDiffLine,
   IFileDiff,
   IFileSelection,
@@ -21,11 +22,20 @@ export interface ISidecarRequester {
   ): Promise<ISidecarMethodResults[M]>
 }
 
+/** Which part of the repository the window shows. */
+export type RepositoryView = 'changes' | 'history'
+
 /** Everything the repository screen renders from. */
 export interface IRepositorySessionState {
   readonly path: string
   /** Last status read from the sidecar, or null before the first one. */
   readonly status: IRepositoryStatus | null
+  /** Which tab the main window shows. */
+  readonly view: RepositoryView
+  /** Commit history, or null before it has been loaded. */
+  readonly history: ReadonlyArray<ICommitSummary> | null
+  /** SHA of the commit selected in the history tab, or null. */
+  readonly selectedCommit: string | null
   /** Diff of the file opened for line selection, or null. */
   readonly diff: IFileDiff | null
   /** Lines of `diff` selected for staging or discarding. */
@@ -56,6 +66,9 @@ export class RepositorySession {
     this.state = {
       path,
       status: null,
+      view: 'changes',
+      history: null,
+      selectedCommit: null,
       diff: null,
       selectedLines: new Set(),
       busy: false,
@@ -75,8 +88,13 @@ export class RepositorySession {
     return () => this.listeners.delete(listener)
   }
 
-  /** Read the repository status. */
+  /** Read whatever the active tab shows. */
   public async refresh(): Promise<void> {
+    if (this.state.view === 'history') {
+      await this.loadHistory()
+      return
+    }
+
     await this.run(async () => {
       const status = await this.client.request('repository.status', {
         path: this.state.path,
@@ -84,6 +102,43 @@ export class RepositorySession {
 
       this.update({ status })
     })
+  }
+
+  /** Show the working directory changes. */
+  public showChanges(): void {
+    if (this.state.view !== 'changes') {
+      this.update({ view: 'changes' })
+    }
+  }
+
+  /** Show the commit history, loading it the first time. */
+  public async showHistory(): Promise<void> {
+    this.update({ view: 'history' })
+
+    if (this.state.history === null) {
+      await this.loadHistory()
+    }
+  }
+
+  /** Reload the commit history. */
+  public async loadHistory(): Promise<void> {
+    await this.run(async () => {
+      const history = await this.client.request('repository.history', {
+        path: this.state.path,
+        limit: 50,
+      })
+
+      this.update({
+        history: history.commits,
+        selectedCommit:
+          this.state.selectedCommit ?? history.commits[0]?.sha ?? null,
+      })
+    })
+  }
+
+  /** Select a commit in the history list. */
+  public selectCommit(sha: string): void {
+    this.update({ selectedCommit: sha })
   }
 
   /** Stage every changed file in full. */
@@ -233,17 +288,26 @@ export class RepositorySession {
   }
 
   /**
-   * Commit every changed file with the given message.
+   * Commit every changed file with the given summary and description.
    *
    * Returns the new commit's SHA, or null if the commit failed. Failure is
    * reported through state so the screen can show it inline.
    */
-  public async commit(message: string): Promise<string | null> {
-    const trimmed = message.trim()
-    if (trimmed.length === 0) {
-      this.update({ error: 'Enter a commit message' })
+  public async commit(
+    summary: string,
+    description: string
+  ): Promise<string | null> {
+    const trimmedSummary = summary.trim()
+    if (trimmedSummary.length === 0) {
+      this.update({ error: 'Enter a commit summary' })
       return null
     }
+
+    const trimmedDescription = description.trim()
+    const message =
+      trimmedDescription.length === 0
+        ? trimmedSummary
+        : `${trimmedSummary}\n\n${trimmedDescription}`
 
     const files = this.allFiles()
     if (files.length === 0) {
@@ -254,7 +318,7 @@ export class RepositorySession {
     return this.run(async () => {
       const result = await this.client.request('repository.commit', {
         path: this.state.path,
-        message: trimmed,
+        message,
         files,
       })
 
@@ -263,6 +327,8 @@ export class RepositorySession {
         diff: null,
         selectedLines: new Set(),
         lastCommit: result.sha,
+        history: null,
+        selectedCommit: null,
       })
 
       return result.sha

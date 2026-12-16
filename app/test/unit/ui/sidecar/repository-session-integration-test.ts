@@ -47,12 +47,22 @@ describe('RepositorySession over a sidecar process', () => {
     await session.stageAll()
     assert.equal(session.getState().status?.files[0].selection, 'All')
 
-    const sha = await session.commit('Add hello')
+    const sha = await session.commit('Add hello', 'A longer description')
 
     assert.ok(sha !== null)
     assert.match(sha, /^[0-9a-f]{40}$/)
     assert.equal(session.getState().lastCommit, sha)
     assert.equal(session.getState().status?.files.length, 0)
     assert.equal(session.getState().status?.head, sha)
+
+    await session.showHistory()
+
+    const history = session.getState().history
+    assert.ok(history !== null)
+    assert.equal(history.length, 1)
+    assert.equal(history[0].sha, sha)
+    assert.equal(history[0].summary, 'Add hello')
+    assert.equal(history[0].body, 'A longer description')
+    assert.equal(session.getState().selectedCommit, sha)
   })
 })
