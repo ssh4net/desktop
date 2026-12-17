@@ -238,11 +238,6 @@ const HourInMilliseconds = MinuteInMilliseconds * 60
  */
 const UpdateCheckInterval = 4 * HourInMilliseconds
 
-/**
- * Send usage stats every 4 hours
- */
-const SendStatsInterval = 4 * HourInMilliseconds
-
 interface IAppProps {
   readonly dispatcher: Dispatcher
   readonly repositoryStateManager: RepositoryStateCache
@@ -393,9 +388,6 @@ export class App extends React.Component<IAppProps, IAppState> {
     // Loading emoji is super important but maybe less important that loading
     // the app. So defer it until we have some breathing space.
     this.props.appStore.loadEmoji()
-
-    this.props.dispatcher.reportStats()
-    setInterval(() => this.props.dispatcher.reportStats(), SendStatsInterval)
 
     this.props.dispatcher.installGlobalLFSFilters(false)
 
@@ -1760,7 +1752,6 @@ export class App extends React.Component<IAppProps, IAppState> {
             useWindowsOpenSSH={this.state.useWindowsOpenSSH}
             showCommitLengthWarning={this.state.showCommitLengthWarning}
             notificationsEnabled={this.state.notificationsEnabled}
-            optOutOfUsageTracking={this.state.optOutOfUsageTracking}
             useExternalCredentialHelper={this.state.useExternalCredentialHelper}
             repository={repository}
             onDismissed={onPopupDismissedFn}
