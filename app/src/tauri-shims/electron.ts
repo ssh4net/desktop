@@ -1,6 +1,5 @@
 import { EventEmitter } from 'events'
 import { getHostInfo, tauriInvoke, tauriListen } from './tauri-core'
-import * as fsPromises from './fs-promises'
 import { showDomContextMenu } from './context-menu'
 import { menuFromElectronMenu } from '../models/app-menu'
 import { buildDefaultMenu } from '../main-process/menu/build-default-menu'
@@ -279,31 +278,6 @@ function executeMenuItemById(id: string): void {
 
 async function handleInvoke(channel: string, args: any[]): Promise<any> {
   switch (channel) {
-    case 'fs-read-file':
-      return fsPromises.readFile(args[0], args[1])
-    case 'fs-write-file':
-      return fsPromises.writeFile(args[0], args[1], args[2])
-    case 'fs-readdir':
-      return fsPromises.readdir(args[0])
-    case 'fs-mkdir':
-      return fsPromises.mkdir(args[0], args[1])
-    case 'fs-unlink':
-      return fsPromises.unlink(args[0])
-    case 'fs-readlink':
-      return fsPromises.readlink(args[0])
-    case 'fs-symlink':
-      return fsPromises.symlink(args[0], args[1])
-    case 'fs-stat': {
-      const st = await fsPromises.stat(args[0])
-      return {
-        size: st.size,
-        mtime: st.mtime.toISOString(),
-        isDirectory: st.isDirectory(),
-      }
-    }
-    case 'fs-rm':
-      return fsPromises.rm(args[0])
-
     case 'get-path':
       return tauriInvoke<string>('host_get_path', { kind: args[0] })
     case 'get-app-path':

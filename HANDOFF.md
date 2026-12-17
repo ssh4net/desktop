@@ -166,21 +166,27 @@ Tracing flags (useful under WSLg where window capture is black):
   rewrote `stream.ts` as ES5-callable constructors for `byline`/`split2`, and
   stripped Electron-only `credential.helper=desktop` / `desktop-git-hooks-`
   overrides so system Git Credential Manager pushes directly to GitHub.
-- **Native dialogs, notifications, cross-platform menus, OAuth & OS keychain**:
-  added `host_save_dialog`, `host_show_notification`, native Linux/macOS Tauri
-  menu bar (`menu_bridge.rs`), single-instance OAuth deep-link forwarder +
-  isolated `x-github-desktop-dev-auth://` registration (`deep_link.rs`), and
-  native OS `keyring` integration namespaced under `GitHub Desktop Lite - ...`
-  (while keeping `--portable` isolated to `portable-data/.credentials.json`).
+- **Native dialogs, notifications, cross-platform menus, OAuth & OS keychain**
+  (`c6a0ea24bd`): added `host_save_dialog`, `host_show_notification`, native
+  Linux/macOS Tauri menu bar (`menu_bridge.rs`), single-instance OAuth
+  deep-link forwarder + isolated `x-github-desktop-dev-auth://` registration
+  (`deep_link.rs`), and native OS `keyring` integration namespaced under
+  `GitHub Desktop Lite - ...` (while keeping `--portable` isolated to
+  `portable-data/.credentials.json`).
+- **Telemetry removed & legacy Node sidecar deleted**: stripped all
+  `cafe.github.com` / `central.github.com` usage telemetry, removed the
+  Usage section from Settings → Advanced and Welcome, and deleted the
+  obsolete Node sidecar prototype (`app/src/sidecar/`, `app/src/ui/sidecar/`,
+  `app/webpack.sidecar.ts`, `script/sidecar-*.ts`, `fs-ipc.ts`, `ipc-fs.ts`).
 
 ### Remaining
 1. **SMB / network mount performance & refresh strategy** (discuss before
    enabling `fs.watch` / aggressive background git polling; also external
    editor & shell discovery).
-2. **Retire legacy Node sidecar prototype**: remove `app/src/sidecar/`,
-   `app/src/ui/sidecar/`, `app/webpack.sidecar.ts`, `script/sidecar-*.ts`,
-   `app/src/lib/fs-ipc.ts`, and `app/src/main-process/ipc-fs.ts` once no
-   longer needed.
+2. **Missing-Git startup detection & opt-in Official Desktop migration**
+   (check standard Windows Git install paths when `PATH` misses `git.exe`,
+   and optional read-only import of repo list + preferences from official
+   GitHub Desktop).
 3. **Release size tuning & installers**: add `[profile.release]` `lto`/`strip`
    in `src-tauri/Cargo.toml` and test Windows `.msi`/NSIS and macOS `.dmg`.
 4. **Remove Electron** entry points once Tauri reaches full daily-driver parity.
