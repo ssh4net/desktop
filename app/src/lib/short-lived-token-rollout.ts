@@ -6,6 +6,8 @@ import { getRendererGUID } from './get-renderer-guid'
 import { getUserAgent } from './http'
 import { isRecord } from './is-record'
 
+import { getHasOptedOutOfStats } from './stats/stats-store'
+
 const FeatureEndpoint =
   'https://central.github.com/api/features/desktop/desktop/short-lived-tokens'
 const requestTimeout = 5_000
@@ -26,6 +28,12 @@ export async function shouldRequestShortLivedTokens(
 
   if (enableShortLivedTokens()) {
     return true
+  }
+
+  // Avoid sending installation GUID pings to central.github.com when usage
+  // metrics are disabled.
+  if (getHasOptedOutOfStats()) {
+    return false
   }
 
   try {

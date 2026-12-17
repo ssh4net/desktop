@@ -75,6 +75,7 @@ describe('StatsStore', () => {
   let statsDb: TestStatsDatabase
 
   beforeEach(() => {
+    localStorage.setItem('stats-opt-out', '0')
     const invoke = ipcRenderer.invoke
     mock.method(
       ipcRenderer,
@@ -89,6 +90,7 @@ describe('StatsStore', () => {
   afterEach(() => {
     mock.restoreAll()
     statsDb.close()
+    localStorage.removeItem('stats-opt-out')
     localStorage.removeItem('has-sent-stats-opt-in-ping')
     localStorage.removeItem('last-daily-stats-report')
   })
@@ -582,7 +584,27 @@ describe('StatsStore', () => {
     assert.ok(Buffer.byteLength(requestBody ?? '') < 16 * 1024)
   })
 
-  it('posts structured opt-in pings to the new endpoint', async t => {
+  it('defaults to opted out and does not send startup pings', async t => {
+    statsDb = await createStatsDb()
+    const activityMonitor = new TestActivityMonitor()
+    let posted = 0
+    localStorage.removeItem('has-sent-stats-opt-in-ping')
+    localStorage.removeItem('stats-opt-out')
+    t.after(() => {
+      localStorage.removeItem('stats-opt-out')
+    })
+
+    const store = new StatsStore(statsDb, activityMonitor, async () => {
+      posted++
+      return new Response(null, { status: 200 })
+    })
+
+    assert.strictEqual(store.getOptOut(), true)
+    assert.strictEqual(await store.sendStats([], []), false)
+    assert.strictEqual(posted, 0)
+  })
+
+  it('posts structured opt-in pings when user explicitly opts in', async t => {
     statsDb = await createStatsDb()
     const activityMonitor = new TestActivityMonitor()
     let requestBody: string | undefined
@@ -593,7 +615,7 @@ describe('StatsStore', () => {
     const previousPreviewFeatures = process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
     process.env.GITHUB_DESKTOP_PREVIEW_FEATURES = '1'
     localStorage.removeItem('has-sent-stats-opt-in-ping')
-    localStorage.removeItem('stats-opt-out')
+    localStorage.setItem('stats-opt-out', '0')
     t.after(() => {
       localStorage.removeItem('stats-opt-out')
       if (previousPreviewFeatures === undefined) {
@@ -622,7 +644,7 @@ describe('StatsStore', () => {
       event_type: 'ping',
       dimensions: {
         optIn: 'true',
-        previousOptInValue: 'null',
+        previousOptInValue: 'true',
       },
     })
   })

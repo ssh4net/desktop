@@ -741,13 +741,13 @@ export class StatsStore implements IStatsStore {
     private readonly uiActivityMonitor: IUiActivityMonitor,
     private readonly post = defaultPostImplementation
   ) {
-    const storedValue = getHasOptedOutOfStats()
+    const storedValue = getBoolean(StatsOptOutKey)
 
-    this.optOut = storedValue || false
+    // Usage metrics are disabled by default (opt-in). Only send the opt-in
+    // status ping if the user has explicitly opted in.
+    this.optOut = storedValue ?? true
 
-    // If the user has set an opt out value but we haven't sent the ping yet,
-    // give it a shot now.
-    if (!getBoolean(HasSentOptInPingKey, false)) {
+    if (!this.optOut && !getBoolean(HasSentOptInPingKey, false)) {
       this.sendOptInStatusPing(this.optOut, storedValue)
     }
 
@@ -1187,7 +1187,7 @@ export class StatsStore implements IStatsStore {
 
     setBoolean(StatsOptOutKey, optOut)
 
-    if (changed || userViewedPrompt) {
+    if (!optOut && (changed || userViewedPrompt)) {
       await this.sendOptInStatusPing(optOut, previousValue)
     }
   }
@@ -1637,8 +1637,8 @@ function timeTo(key: string): number | undefined {
 
 /**
  * Return a value indicating whether the user has opted out of stats reporting
- * or not.
+ * or not. Defaults to `true` (metrics disabled unless explicitly opted in).
  */
-export function getHasOptedOutOfStats() {
-  return getBoolean(StatsOptOutKey)
+export function getHasOptedOutOfStats(): boolean {
+  return getBoolean(StatsOptOutKey, true)
 }

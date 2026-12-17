@@ -245,7 +245,7 @@ export class Preferences extends React.Component<
       useWindowsOpenSSH: false,
       showCommitLengthWarning: false,
       notificationsEnabled: true,
-      optOutOfUsageTracking: false,
+      optOutOfUsageTracking: true,
       useExternalCredentialHelper: false,
       confirmRepositoryRemoval: false,
       confirmDiscardChanges: false,
