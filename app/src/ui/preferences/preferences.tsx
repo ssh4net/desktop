@@ -775,6 +775,7 @@ export class Preferences extends React.Component<
             }
             onSyncSettingsChanged={this.onSyncSettingsChanged}
             onRefreshAllRepositories={this.onRefreshAllRepositories}
+            onOpenSyncActivity={this.onOpenSyncActivity}
             onReclassifyAllRepositories={this.onReclassifyAllRepositories}
           />
         )
@@ -1040,6 +1041,11 @@ export class Preferences extends React.Component<
   private onRefreshAllRepositories = () => {
     this.props.dispatcher.updateSyncSettings(this.state.syncSettings)
     this.props.dispatcher.refreshAllRepositories()
+  }
+
+  private onOpenSyncActivity = () => {
+    this.props.dispatcher.updateSyncSettings(this.state.syncSettings)
+    this.props.dispatcher.showPopup({ type: PopupType.SyncActivity })
   }
 
   private onReclassifyAllRepositories = async () => {

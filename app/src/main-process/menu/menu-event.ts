@@ -50,6 +50,7 @@ export type MenuEvent =
   | 'decrease-active-resizable-width'
   | 'increase-active-resizable-width'
   | 'toggle-changes-filter'
+  | 'show-sync-activity'
   | TestMenuEvent
 
 /**

@@ -479,6 +479,12 @@ export class RepositoriesList extends React.Component<
           : 'Refresh all repositories',
         action: this.onRefreshAllRepositories,
       },
+      {
+        label: __DARWIN__
+          ? 'Background Activity & Queue…'
+          : 'Background activity & queue…',
+        action: this.onShowSyncActivity,
+      },
     ]
 
     this.setState({ newRepositoryMenuExpanded: true })
@@ -489,6 +495,10 @@ export class RepositoriesList extends React.Component<
 
   private onRefreshAllRepositories = () => {
     this.props.dispatcher.refreshAllRepositories()
+  }
+
+  private onShowSyncActivity = () => {
+    this.props.dispatcher.showPopup({ type: PopupType.SyncActivity })
   }
 
   private onCloneRepository = () => {

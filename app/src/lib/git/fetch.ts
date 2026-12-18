@@ -36,8 +36,12 @@ async function getFetchArgs(
 export async function hasRemoteUpdates(
   repository: Repository,
   remote: IRemote,
-  timeoutMs?: number
+  timeoutMs?: number,
+  signal?: AbortSignal
 ): Promise<boolean> {
+  if (signal?.aborted) {
+    return false
+  }
   try {
     const [remoteRes, localRes] = await Promise.all([
       git(
@@ -49,6 +53,7 @@ export async function hasRemoteUpdates(
           env: await envForRemoteOperation(remote.url),
           isBackgroundTask: true,
           timeoutMs,
+          signal,
         }
       ),
       git(
@@ -63,6 +68,7 @@ export async function hasRemoteUpdates(
         {
           successExitCodes: new Set([0]),
           timeoutMs,
+          signal,
         }
       ),
     ])
@@ -144,12 +150,14 @@ export async function fetch(
   remote: IRemote,
   progressCallback?: (progress: IFetchProgress) => void,
   isBackgroundTask = false,
-  timeoutMs?: number
+  timeoutMs?: number,
+  signal?: AbortSignal
 ): Promise<void> {
   let opts: IGitStringExecutionOptions = {
     successExitCodes: new Set([0]),
     env: await envForRemoteOperation(remote.url),
     timeoutMs,
+    signal,
   }
 
   if (progressCallback) {

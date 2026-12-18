@@ -1086,6 +1086,7 @@ export class GitStore extends BaseStore {
     options?: {
       readonly timeoutMs?: number
       readonly useLsRemotePreCheck?: boolean
+      readonly signal?: AbortSignal
     }
   ): Promise<void> {
     // Use a map as a simple way of getting a unique set of remotes.
@@ -1156,6 +1157,7 @@ export class GitStore extends BaseStore {
     options?: {
       readonly timeoutMs?: number
       readonly useLsRemotePreCheck?: boolean
+      readonly signal?: AbortSignal
     }
   ): Promise<void> {
     if (!remotes.length) {
@@ -1200,13 +1202,23 @@ export class GitStore extends BaseStore {
     options?: {
       readonly timeoutMs?: number
       readonly useLsRemotePreCheck?: boolean
+      readonly signal?: AbortSignal
     }
   ): Promise<void> {
     const repo = this.repository
 
+    if (options?.signal?.aborted) {
+      return
+    }
+
     if (backgroundTask && options?.useLsRemotePreCheck) {
-      const changed = await hasRemoteUpdates(repo, remote, options.timeoutMs)
-      if (!changed) {
+      const changed = await hasRemoteUpdates(
+        repo,
+        remote,
+        options.timeoutMs,
+        options.signal
+      )
+      if (options.signal?.aborted || !changed) {
         log.debug(
           `[GitStore] Skipping background fetch for '${repo.name}' (${remote.name}): remote refs unchanged`
         )
@@ -1225,7 +1237,8 @@ export class GitStore extends BaseStore {
           remote,
           progressCallback,
           backgroundTask,
-          options?.timeoutMs
+          options?.timeoutMs,
+          options?.signal
         )
         return true
       },

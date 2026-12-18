@@ -73,6 +73,11 @@ pub fn build_native_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
                 "Toggle Changes Filter",
                 Some("CmdOrCtrl+L"),
             )?,
+            &item(
+                "show-sync-activity",
+                "Background Activity & Queue…",
+                Some("CmdOrCtrl+Shift+L"),
+            )?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::fullscreen(app, None)?,
         ],

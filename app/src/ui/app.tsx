@@ -67,6 +67,7 @@ import { Welcome } from './welcome'
 import { AppMenuBar } from './app-menu'
 import { UpdateAvailable, renderBanner } from './banners'
 import { Preferences } from './preferences'
+import { SyncActivityDialog } from './sync-activity/sync-activity-dialog'
 import { CopilotSettingsDialog } from './preferences/copilot-settings-dialog'
 import { CopilotCustomProvidersDialog } from './preferences/copilot-custom-providers-dialog'
 import { EditCopilotBYOKProviderDialog } from './copilot/edit-byok-provider-dialog'
@@ -489,6 +490,8 @@ export class App extends React.Component<IAppProps, IAppState> {
         return this.stashAllChanges()
       case 'show-preferences':
         return this.props.dispatcher.showPopup({ type: PopupType.Preferences })
+      case 'show-sync-activity':
+        return this.props.dispatcher.showPopup({ type: PopupType.SyncActivity })
       case 'open-working-directory':
         return this.openCurrentRepositoryWorkingDirectory()
       case 'update-branch-with-contribution-target-branch':
@@ -3062,6 +3065,16 @@ export class App extends React.Component<IAppProps, IAppState> {
             options={popup.options}
             onDeleteWorktree={this.onDeleteWorkTree}
             onSwitchToWorktree={this.onSwitchToWorktree}
+            onDismissed={onPopupDismissedFn}
+          />
+        )
+      }
+      case PopupType.SyncActivity: {
+        return (
+          <SyncActivityDialog
+            key="sync-activity"
+            appStore={this.props.appStore}
+            dispatcher={this.props.dispatcher}
             onDismissed={onPopupDismissedFn}
           />
         )

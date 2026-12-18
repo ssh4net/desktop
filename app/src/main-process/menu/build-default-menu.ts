@@ -270,6 +270,14 @@ export function buildDefaultMenuTemplate({
         accelerator: 'CmdOrCtrl+8',
         click: emit('decrease-active-resizable-width'),
       },
+      {
+        label: __DARWIN__
+          ? 'Background Activity & Queue…'
+          : 'Background &activity & queue…',
+        id: 'show-sync-activity',
+        accelerator: 'CmdOrCtrl+Shift+L',
+        click: emit('show-sync-activity'),
+      },
       separator,
       {
         label: '&Reload',

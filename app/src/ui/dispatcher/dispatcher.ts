@@ -3186,6 +3186,18 @@ export class Dispatcher {
     this.appStore._refreshAllRepositories()
   }
 
+  public refreshRepositoryNow(repository: Repository) {
+    this.appStore._refreshRepositoryNow(repository)
+  }
+
+  public cancelSyncTask(taskId: number) {
+    this.appStore._cancelSyncTask(taskId)
+  }
+
+  public clearSyncActivityLog() {
+    this.appStore._clearSyncActivityLog()
+  }
+
   public reclassifyAllRepositories() {
     return this.appStore._reclassifyAllRepositories()
   }

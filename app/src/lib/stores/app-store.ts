@@ -403,8 +403,10 @@ import { getDefaultDir } from '../../ui/lib/default-dir'
 import { WorkflowPreferences } from '../../models/workflow-preferences'
 import {
   ISyncJobContext,
+  ISyncQueueEntry,
   RepositorySyncScheduler,
 } from './helpers/repository-sync-scheduler'
+import { SyncActivityLog } from '../sync-activity-log'
 import { RepositorySyncMetadataStore } from './helpers/repository-sync-metadata'
 import {
   ISyncSettings,
@@ -685,11 +687,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private currentBranchPrunerTimer: number | null = null
 
   private readonly repositorySyncMetadata = new RepositorySyncMetadataStore()
+  public readonly syncActivityLog = new SyncActivityLog()
   private syncSettings: ISyncSettings = loadSyncSettings()
   private readonly repositorySyncScheduler: RepositorySyncScheduler
   private readonly inFlightRefreshes = new Map<
     number,
     { promise: Promise<void>; pending: boolean }
+  >()
+  private readonly inFlightBackgroundFetches = new Map<
+    number,
+    { promise: Promise<void>; abort: AbortController }
   >()
 
   private showWelcomeFlow = false
@@ -4744,162 +4751,259 @@ export class AppStore extends TypedBaseStore<IAppState> {
     let { repository } = ctx
     const { lane, laneConfig, forced, isSelected, lastFetchAt } = ctx
     const lookup = this.localRepositoryStateLookup
+    const abort = new AbortController()
+    const taskId = this.syncActivityLog.beginTask(
+      {
+        repositoryId: repository.id,
+        repositoryName: repository.alias ?? repository.name,
+        repositoryPath: repository.path,
+        lane,
+        kind: 'status',
+        label: 'Checking git status…',
+        isBackground: true,
+      },
+      () => abort.abort()
+    )
 
-    const exists = await pathExists(repository.path)
-    if (!exists) {
-      const record = this.repositorySyncMetadata.recordFailure(
+    try {
+      const exists = await pathExists(repository.path)
+      if (!exists) {
+        const record = this.repositorySyncMetadata.recordFailure(
+          repository.path,
+          'Folder unreachable'
+        )
+        const prev = lookup.get(repository.id)
+        lookup.set(repository.id, {
+          aheadBehind: prev?.aheadBehind ?? record.cachedAheadBehind,
+          changedFilesCount:
+            prev?.changedFilesCount ?? record.cachedChangedFilesCount ?? 0,
+          lastStatusAt: record.lastStatusAt,
+          lastFetchAt: record.lastFetchAt,
+          lastSyncError: record.lastError,
+          storageLane: lane,
+        })
+        this.emitUpdate()
+        this.syncActivityLog.endTask(taskId, 'error', 'Folder unreachable')
+        return
+      }
+
+      if (abort.signal.aborted) {
+        this.syncActivityLog.endTask(taskId, 'cancelled', 'Cancelled')
+        return
+      }
+
+      // Auto-recover repositories previously marked missing during a transient
+      // SMB/network drop once the share becomes reachable again.
+      if (repository.missing) {
+        repository = await this._updateRepositoryMissing(repository, false)
+      }
+
+      const gitStore = this.gitStoreCache.get(repository)
+      const untrackedFilesMode =
+        lane === 'network' && this.syncSettings.useNormalUntrackedOnNetwork
+          ? 'normal'
+          : 'all'
+
+      const status = await gitStore.loadStatus({
+        propagateErrors: true,
+        untrackedFilesMode,
+        allowOptionalLocks: false,
+        timeoutMs: laneConfig.statusTimeoutSeconds * 1000,
+      })
+      if (status === null) {
+        throw new Error('Git status returned empty')
+      }
+
+      this.repositorySyncMetadata.recordStatusSuccess(
         repository.path,
-        'Folder unreachable'
+        status.branchAheadBehind || null,
+        status.workingDirectory.files.length
       )
-      const prev = lookup.get(repository.id)
+      this.updateSidebarIndicator(repository, status)
+      this.emitUpdate()
+
+      if (abort.signal.aborted) {
+        this.syncActivityLog.endTask(taskId, 'cancelled', 'Cancelled')
+        return
+      }
+
+      await gitStore.loadRemotes()
+      if (
+        gitStore.currentRemote === null &&
+        gitStore.defaultRemote === null &&
+        gitStore.upstreamRemote === null
+      ) {
+        this.repositorySyncMetadata.recordFetchSuccess(
+          repository.path,
+          status.branchAheadBehind || null
+        )
+        this.updateSidebarIndicator(repository, status)
+        this.emitUpdate()
+        this.syncActivityLog.endTask(
+          taskId,
+          'ok',
+          `${status.workingDirectory.files.length} changed (local-only)`
+        )
+        return
+      }
+
+      let shouldFetch = forced
+      if (!shouldFetch) {
+        const hasGitHubAccount =
+          isRepositoryWithGitHubRepository(repository) &&
+          getAccountForRepository(this.accounts, repository) !== null
+
+        if (hasGitHubAccount) {
+          this.syncActivityLog.updateTask(taskId, {
+            kind: 'ls-remote',
+            label: 'Checking GitHub push timestamp…',
+          })
+          const lastPush = await inferLastPushForRepository(
+            this.accounts,
+            gitStore,
+            repository
+          )
+          if (
+            lastPush !== null &&
+            lastFetchAt !== null &&
+            lastFetchAt >= lastPush.getTime() + 60_000
+          ) {
+            shouldFetch = false
+          } else {
+            shouldFetch = true
+          }
+        } else {
+          shouldFetch = true
+        }
+      }
+
+      if (abort.signal.aborted) {
+        this.syncActivityLog.endTask(taskId, 'cancelled', 'Cancelled')
+        return
+      }
+
+      if (!shouldFetch) {
+        this.repositorySyncMetadata.recordFetchSuccess(
+          repository.path,
+          status.branchAheadBehind || null
+        )
+        this.updateSidebarIndicator(repository, status)
+        this.emitUpdate()
+        this.syncActivityLog.endTask(
+          taskId,
+          'skipped',
+          'No new pushes since last fetch'
+        )
+        return
+      }
+
+      const useLsRemotePreCheck =
+        !forced &&
+        lane === 'network' &&
+        this.syncSettings.useLsRemotePreCheckOnNetwork
+
+      this.syncActivityLog.updateTask(taskId, {
+        kind: useLsRemotePreCheck ? 'ls-remote' : 'fetch',
+        label: useLsRemotePreCheck
+          ? 'Checking remote refs (ls-remote)…'
+          : 'Fetching remote…',
+      })
+
+      const aheadBehind = await this.fetchRepositoryForBackgroundUpdate(
+        repository,
+        laneConfig.fetchTimeoutSeconds * 1000,
+        useLsRemotePreCheck,
+        abort
+      )
+
+      if (abort.signal.aborted) {
+        this.syncActivityLog.endTask(
+          taskId,
+          'cancelled',
+          'Yielded to foreground operation'
+        )
+        return
+      }
+
+      this.repositorySyncMetadata.recordFetchSuccess(
+        repository.path,
+        aheadBehind
+      )
+
+      const existing = lookup.get(repository.id)
+      const record = this.repositorySyncMetadata.get(repository.path)
       lookup.set(repository.id, {
-        aheadBehind: prev?.aheadBehind ?? record.cachedAheadBehind,
+        aheadBehind,
         changedFilesCount:
-          prev?.changedFilesCount ?? record.cachedChangedFilesCount ?? 0,
+          existing?.changedFilesCount ?? status.workingDirectory.files.length,
         lastStatusAt: record.lastStatusAt,
         lastFetchAt: record.lastFetchAt,
         lastSyncError: record.lastError,
         storageLane: lane,
       })
       this.emitUpdate()
-      return
-    }
 
-    // Auto-recover repositories previously marked missing during a transient
-    // SMB/network drop once the share becomes reachable again.
-    if (repository.missing) {
-      repository = await this._updateRepositoryMissing(repository, false)
-    }
-
-    const gitStore = this.gitStoreCache.get(repository)
-    const untrackedFilesMode =
-      lane === 'network' && this.syncSettings.useNormalUntrackedOnNetwork
-        ? 'normal'
-        : 'all'
-
-    const status = await gitStore.loadStatus({
-      propagateErrors: true,
-      untrackedFilesMode,
-      allowOptionalLocks: false,
-      timeoutMs: laneConfig.statusTimeoutSeconds * 1000,
-    })
-    if (status === null) {
-      throw new Error('Git status returned empty')
-    }
-
-    this.repositorySyncMetadata.recordStatusSuccess(
-      repository.path,
-      status.branchAheadBehind || null,
-      status.workingDirectory.files.length
-    )
-    this.updateSidebarIndicator(repository, status)
-    this.emitUpdate()
-
-    await gitStore.loadRemotes()
-    if (
-      gitStore.currentRemote === null &&
-      gitStore.defaultRemote === null &&
-      gitStore.upstreamRemote === null
-    ) {
-      // Local-only repository with no configured remotes
-      this.repositorySyncMetadata.recordFetchSuccess(
-        repository.path,
-        status.branchAheadBehind || null
-      )
-      this.updateSidebarIndicator(repository, status)
-      this.emitUpdate()
-      return
-    }
-
-    let shouldFetch = forced
-    if (!shouldFetch) {
-      // For GitHub repos with an assigned account, check `pushed_at` against
-      // our own local UTC `lastFetchAt` (avoiding SMB `.git/FETCH_HEAD` clock
-      // skew). If GitHub reports no push since last fetch (+ 60s skew guard),
-      // skip git fetch cleanly.
-      const hasGitHubAccount =
-        isRepositoryWithGitHubRepository(repository) &&
-        getAccountForRepository(this.accounts, repository) !== null
-
-      if (hasGitHubAccount) {
-        const lastPush = await inferLastPushForRepository(
-          this.accounts,
-          gitStore,
-          repository
-        )
-        if (
-          lastPush !== null &&
-          lastFetchAt !== null &&
-          lastFetchAt >= lastPush.getTime() + 60_000
-        ) {
-          shouldFetch = false
-        } else {
-          shouldFetch = true
-        }
-      } else {
-        // Non-GitHub / SSH / local bare / NAS remote: always check on schedule
-        shouldFetch = true
+      if (isSelected) {
+        await this._refreshRepository(repository)
       }
-    }
 
-    if (!shouldFetch) {
-      this.repositorySyncMetadata.recordFetchSuccess(
-        repository.path,
-        status.branchAheadBehind || null
+      const abText =
+        aheadBehind && (aheadBehind.ahead > 0 || aheadBehind.behind > 0)
+          ? ` (+${aheadBehind.ahead}/-${aheadBehind.behind})`
+          : ''
+      this.syncActivityLog.endTask(
+        taskId,
+        'ok',
+        `${status.workingDirectory.files.length} changed${abText}`
       )
-      this.updateSidebarIndicator(repository, status)
-      this.emitUpdate()
-      return
-    }
-
-    const useLsRemotePreCheck =
-      !forced &&
-      lane === 'network' &&
-      this.syncSettings.useLsRemotePreCheckOnNetwork
-
-    const aheadBehind = await this.fetchRepositoryForBackgroundUpdate(
-      repository,
-      laneConfig.fetchTimeoutSeconds * 1000,
-      useLsRemotePreCheck
-    )
-
-    this.repositorySyncMetadata.recordFetchSuccess(repository.path, aheadBehind)
-
-    const existing = lookup.get(repository.id)
-    const record = this.repositorySyncMetadata.get(repository.path)
-    lookup.set(repository.id, {
-      aheadBehind,
-      changedFilesCount:
-        existing?.changedFilesCount ?? status.workingDirectory.files.length,
-      lastStatusAt: record.lastStatusAt,
-      lastFetchAt: record.lastFetchAt,
-      lastSyncError: record.lastError,
-      storageLane: lane,
-    })
-    this.emitUpdate()
-
-    if (isSelected) {
-      await this._refreshRepository(repository)
+    } catch (err) {
+      if (abort.signal.aborted) {
+        this.syncActivityLog.endTask(taskId, 'cancelled', 'Cancelled')
+        return
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+          ? err
+          : 'Unknown sync error'
+      const outcome = /ETIMEDOUT|timed out/i.test(message) ? 'timeout' : 'error'
+      this.syncActivityLog.endTask(taskId, outcome, message)
+      throw err
     }
   }
 
   private fetchRepositoryForBackgroundUpdate(
     repo: Repository,
     timeoutMs: number,
-    useLsRemotePreCheck: boolean
+    useLsRemotePreCheck: boolean,
+    abort: AbortController
   ) {
     return this.withRefreshedGitHubRepository(repo, async repo => {
       const isBackgroundTask = true
       const gitStore = this.gitStoreCache.get(repo)
 
-      await this.withPushPullFetch(repo, () =>
-        gitStore.fetch(
-          isBackgroundTask,
-          progress => this.updatePushPullFetchProgress(repo, progress),
-          { timeoutMs, useLsRemotePreCheck }
-        )
+      const fetchPromise = this.withPushPullFetch(
+        repo,
+        () =>
+          gitStore.fetch(
+            isBackgroundTask,
+            progress => this.updatePushPullFetchProgress(repo, progress),
+            { timeoutMs, useLsRemotePreCheck, signal: abort.signal }
+          ),
+        true
       )
-      this.updatePushPullFetchProgress(repo, null)
+
+      const entry = { promise: fetchPromise, abort }
+      this.inFlightBackgroundFetches.set(repo.id, entry)
+      try {
+        await fetchPromise
+      } finally {
+        if (this.inFlightBackgroundFetches.get(repo.id) === entry) {
+          this.inFlightBackgroundFetches.delete(repo.id)
+        }
+        this.updatePushPullFetchProgress(repo, null)
+      }
 
       return gitStore.aheadBehind
     })
@@ -4979,6 +5083,27 @@ export class AppStore extends TypedBaseStore<IAppState> {
     if (this.selectedRepository instanceof Repository) {
       void this._refreshRepository(this.selectedRepository)
     }
+  }
+
+  public _refreshRepositoryNow(repository: Repository) {
+    if (this.repositoryIndicatorsEnabled) {
+      this.repositorySyncScheduler.start()
+      this.repositorySyncScheduler.refreshRepositoryNow(repository)
+    } else {
+      void this._refreshRepository(repository)
+    }
+  }
+
+  public getSyncQueueSnapshot(): ReadonlyArray<ISyncQueueEntry> {
+    return this.repositorySyncScheduler.getQueueSnapshot()
+  }
+
+  public _cancelSyncTask(taskId: number) {
+    this.syncActivityLog.cancelTask(taskId)
+  }
+
+  public _clearSyncActivityLog() {
+    this.syncActivityLog.clearHistory()
   }
 
   public async _reclassifyAllRepositories(): Promise<void> {
@@ -6768,12 +6893,24 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async withPushPullFetch(
     repository: Repository,
-    fn: () => Promise<void>
+    fn: () => Promise<void>,
+    isBackground = false
   ): Promise<void> {
     if (this.isWorktreeMoving(repository)) {
       return
     }
     this.assistedCommits.state.assertAvailable(repository)
+
+    // User-initiated Push / Pull / Fetch always preempts an in-flight
+    // background sync fetch instead of failing with "The repository is busy".
+    if (!isBackground) {
+      const bg = this.inFlightBackgroundFetches.get(repository.id)
+      if (bg !== undefined) {
+        bg.abort.abort()
+        await bg.promise.catch(() => {})
+      }
+    }
+
     if (this.repositoryStateCache.get(repository).isPushPullFetchInProgress) {
       return
     }

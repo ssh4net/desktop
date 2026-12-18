@@ -128,6 +128,7 @@ export enum PopupType {
   ConfirmDeleteCopilotBYOKProvider = 'ConfirmDeleteCopilotBYOKProvider',
   CopilotConflictResolutionAlwaysNudge = 'CopilotConflictResolutionAlwaysNudge',
   DeleteWorktreeFailed = 'DeleteWorktreeFailed',
+  SyncActivity = 'SyncActivity',
 }
 
 interface IBasePopup {
@@ -579,4 +580,5 @@ export type PopupDetail =
       originalWorktree: WorktreeEntry | null
       options: IDeleteWorktreeOptions
     }
+  | { type: PopupType.SyncActivity }
 export type Popup = IBasePopup & PopupDetail

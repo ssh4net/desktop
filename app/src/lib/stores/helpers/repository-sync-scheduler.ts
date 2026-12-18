@@ -20,6 +20,19 @@ export interface ISyncJobContext {
   readonly lastFetchAt: number | null
 }
 
+export interface ISyncQueueEntry {
+  readonly repository: Repository
+  readonly lane: StorageLane
+  readonly isSelected: boolean
+  readonly isSyncing: boolean
+  readonly forced: boolean
+  readonly lastStatusAt: number | null
+  readonly lastFetchAt: number | null
+  readonly nextDueAt: number
+  readonly lastError: string | null
+  readonly consecutiveFailures: number
+}
+
 /** How frequently the lightweight scheduler loop checks for due repositories. */
 const SchedulerTickIntervalMs = 15_000
 
@@ -43,6 +56,7 @@ const StartupGraceDelayMs = 4_000
  */
 export class RepositorySyncScheduler {
   private running = false
+  private startedAt = Date.now()
   private appFocused = true
   private tickTimerId: number | null = null
   private startupTimerId: number | null = null
@@ -66,6 +80,7 @@ export class RepositorySyncScheduler {
       return
     }
     this.running = true
+    this.startedAt = Date.now()
     log.debug('[RepositorySyncScheduler] Starting')
 
     this.startupTimerId = window.setTimeout(() => {
@@ -155,6 +170,42 @@ export class RepositorySyncScheduler {
     )
   }
 
+  /** Return a live sorted snapshot of all tracked repositories and their next due times. */
+  public getQueueSnapshot(now = Date.now()): ReadonlyArray<ISyncQueueEntry> {
+    const settings = this.getSettings()
+    const selectedId = this.getSelectedRepositoryId()
+    const repos = this.getRepositories()
+
+    const entries: ISyncQueueEntry[] = repos.map(repository => {
+      const { lane } = resolveRepositoryStorageLane(repository.path, settings)
+      const record = this.metadata.get(repository.path)
+      return {
+        repository,
+        lane,
+        isSelected: selectedId === repository.id,
+        isSyncing: this.isRepositorySyncing(repository.id),
+        forced: this.forcedRepoIds.has(repository.id),
+        lastStatusAt: record.lastStatusAt,
+        lastFetchAt: record.lastFetchAt,
+        nextDueAt: this.getNextDueTimestamp(repository, now),
+        lastError: record.lastError,
+        consecutiveFailures: record.consecutiveFailures,
+      }
+    })
+
+    entries.sort((a, b) => {
+      if (a.isSyncing !== b.isSyncing) {
+        return a.isSyncing ? -1 : 1
+      }
+      if (a.forced !== b.forced) {
+        return a.forced ? -1 : 1
+      }
+      return a.nextDueAt - b.nextDueAt
+    })
+
+    return entries
+  }
+
   private scheduleTick(): void {
     if (this.tickTimerId !== null) {
       return
@@ -183,14 +234,19 @@ export class RepositorySyncScheduler {
       return record.nextRetryAt
     }
 
-    const lastCheck = record.lastStatusAt
-    if (lastCheck === null) {
-      // Never checked yet: due immediately
-      return 0
-    }
-
     const selectedId = this.getSelectedRepositoryId()
     const isSelected = selectedId === repository.id
+
+    const lastCheck = record.lastStatusAt
+    if (lastCheck === null) {
+      // Do not immediately ambush the currently selected repo right after
+      // launch while `_selectRepository` is refreshing it and the user may be
+      // committing/pushing. Non-selected repos remain due right away.
+      if (isSelected) {
+        return this.startedAt + laneConfig.minIntervalMinutes * 60_000
+      }
+      return 0
+    }
     const idleMs = isSelected
       ? 0
       : record.lastFocusedAt !== null

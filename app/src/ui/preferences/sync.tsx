@@ -24,6 +24,7 @@ interface ISyncPreferencesProps {
   readonly onRepositoryIndicatorsEnabledChanged: (enabled: boolean) => void
   readonly onSyncSettingsChanged: (settings: ISyncSettings) => void
   readonly onRefreshAllRepositories: () => void
+  readonly onOpenSyncActivity: () => void
   readonly onReclassifyAllRepositories: () => Promise<void>
 }
 
@@ -449,6 +450,9 @@ export class SyncPreferences extends React.Component<
           <div className="sync-actions-row">
             <Button onClick={this.props.onRefreshAllRepositories}>
               Refresh All Repositories Now
+            </Button>
+            <Button onClick={this.props.onOpenSyncActivity}>
+              Activity &amp; Queue…
             </Button>
             <Button onClick={this.onResetDefaults}>Reset Timings</Button>
           </div>
