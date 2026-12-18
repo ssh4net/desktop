@@ -44,7 +44,50 @@ fn node_arch() -> &'static str {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn windows_os_release() -> Option<String> {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        dw_os_version_info_size: u32,
+        dw_major_version: u32,
+        dw_minor_version: u32,
+        dw_build_number: u32,
+        dw_platform_id: u32,
+        sz_csd_version: [u16; 128],
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(lp_version_information: *mut OsVersionInfoW) -> i32;
+    }
+
+    let mut info = OsVersionInfoW {
+        dw_os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
+        dw_major_version: 0,
+        dw_minor_version: 0,
+        dw_build_number: 0,
+        dw_platform_id: 0,
+        sz_csd_version: [0; 128],
+    };
+    // SAFETY: `info` is initialized with its exact byte size as required by `RtlGetVersion`.
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status == 0 {
+        Some(format!(
+            "{}.{}.{}",
+            info.dw_major_version, info.dw_minor_version, info.dw_build_number
+        ))
+    } else {
+        None
+    }
+}
+
 fn os_release() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(ver) = windows_os_release() {
+            return ver;
+        }
+    }
     #[cfg(unix)]
     {
         if let Ok(out) = Command::new("uname").arg("-r").output() {
@@ -427,6 +470,165 @@ pub fn host_which(command: String) -> Option<String> {
     find_in_path(&command).map(|p| p.to_string_lossy().into_owned())
 }
 
+#[cfg(target_os = "windows")]
+struct ComStaGuard(bool);
+
+#[cfg(target_os = "windows")]
+impl ComStaGuard {
+    fn init() -> Self {
+        use windows::Win32::System::Com::{
+            CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        };
+        // SAFETY: Initializing COM on this dedicated `spawn_blocking` worker thread.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        Self(hr.is_ok())
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: Paired with a successful `CoInitializeEx` on this same thread.
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_item_to_path(item: &windows::Win32::UI::Shell::IShellItem) -> Option<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::SIGDN_FILESYSPATH;
+
+    // SAFETY: `item` is a valid COM `IShellItem`; returned `PWSTR` is freed via `CoTaskMemFree`.
+    let pwstr = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.ok()?;
+    let path = unsafe { pwstr.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(pwstr.as_ptr() as *const core::ffi::c_void)) };
+    path.filter(|s| !s.is_empty())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_open_dialog(
+    title: Option<&str>,
+    default_path: Option<&str>,
+    directory: bool,
+) -> Option<String> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+    };
+
+    let _com = ComStaGuard::init();
+    // SAFETY: COM is initialized; `FileOpenDialog` is the standard Vista+ Explorer dialog CLSID.
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }.ok()?;
+
+    // SAFETY: Standard COM calls on the newly created `IFileOpenDialog` instance.
+    unsafe {
+        let mut opts = dialog.GetOptions().ok()?;
+        opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        if directory {
+            opts |= FOS_PICKFOLDERS;
+        }
+        let _ = dialog.SetOptions(opts);
+
+        if let Some(t) = title {
+            if !t.is_empty() {
+                let _ = dialog.SetTitle(&HSTRING::from(t));
+            }
+        }
+
+        if let Some(dp) = default_path {
+            let candidate = Path::new(dp);
+            let folder_path = if candidate.is_dir() {
+                Some(candidate)
+            } else {
+                candidate.parent().filter(|p| p.is_dir())
+            };
+            if let Some(dir) = folder_path {
+                let dir_str = dir.to_string_lossy();
+                if let Ok(folder_item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                    &HSTRING::from(dir_str.as_ref()),
+                    None,
+                ) {
+                    let _ = dialog.SetFolder(&folder_item);
+                }
+            }
+        }
+
+        if dialog.Show(None).is_err() {
+            return None;
+        }
+
+        let item = dialog.GetResult().ok()?;
+        shell_item_to_path(&item)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_save_dialog(title: Option<&str>, default_path: Option<&str>) -> Option<String> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        FileSaveDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
+    };
+
+    let _com = ComStaGuard::init();
+    // SAFETY: COM is initialized; `FileSaveDialog` is the standard Vista+ Explorer Save dialog CLSID.
+    let dialog: IFileSaveDialog =
+        unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }.ok()?;
+
+    // SAFETY: Standard COM calls on the newly created `IFileSaveDialog` instance.
+    unsafe {
+        let mut opts = dialog.GetOptions().ok()?;
+        opts |= FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT;
+        let _ = dialog.SetOptions(opts);
+
+        if let Some(t) = title {
+            if !t.is_empty() {
+                let _ = dialog.SetTitle(&HSTRING::from(t));
+            }
+        }
+
+        if let Some(dp) = default_path {
+            let p = Path::new(dp);
+            if p.is_dir() {
+                let dir_str = p.to_string_lossy();
+                if let Ok(folder_item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                    &HSTRING::from(dir_str.as_ref()),
+                    None,
+                ) {
+                    let _ = dialog.SetFolder(&folder_item);
+                }
+            } else {
+                if let Some(parent) = p.parent().filter(|parent| parent.is_dir()) {
+                    let dir_str = parent.to_string_lossy();
+                    if let Ok(folder_item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                        &HSTRING::from(dir_str.as_ref()),
+                        None,
+                    ) {
+                        let _ = dialog.SetFolder(&folder_item);
+                    }
+                }
+                if let Some(file_name) = p.file_name() {
+                    let name_str = file_name.to_string_lossy();
+                    let _ = dialog.SetFileName(&HSTRING::from(name_str.as_ref()));
+                }
+            }
+        }
+
+        if dialog.Show(None).is_err() {
+            return None;
+        }
+
+        let item = dialog.GetResult().ok()?;
+        shell_item_to_path(&item)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenDialogRequest {
@@ -464,46 +666,11 @@ pub async fn host_open_dialog(req: OpenDialogRequest) -> Result<Option<String>, 
         }
         #[cfg(target_os = "windows")]
         {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let script = if req.directory.unwrap_or(false) {
-                r#"
-Add-Type -AssemblyName System.Windows.Forms
-$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-if ($env:GITHUB_DESKTOP_DIALOG_TITLE) { $dlg.Description = $env:GITHUB_DESKTOP_DIALOG_TITLE }
-if ($env:GITHUB_DESKTOP_DIALOG_DIR) { $dlg.SelectedPath = $env:GITHUB_DESKTOP_DIALOG_DIR }
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  [Console]::Out.Write($dlg.SelectedPath)
-}
-"#
-            } else {
-                r#"
-Add-Type -AssemblyName System.Windows.Forms
-$dlg = New-Object System.Windows.Forms.OpenFileDialog
-if ($env:GITHUB_DESKTOP_DIALOG_TITLE) { $dlg.Title = $env:GITHUB_DESKTOP_DIALOG_TITLE }
-if ($env:GITHUB_DESKTOP_DIALOG_DIR) { $dlg.InitialDirectory = $env:GITHUB_DESKTOP_DIALOG_DIR }
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  [Console]::Out.Write($dlg.FileName)
-}
-"#
-            };
-            let mut cmd = Command::new("powershell");
-            cmd.args(["-NoProfile", "-STA", "-Command", script])
-                .creation_flags(CREATE_NO_WINDOW);
-            if let Some(title) = req.title {
-                cmd.env("GITHUB_DESKTOP_DIALOG_TITLE", title);
-            }
-            if let Some(default_path) = req.default_path {
-                cmd.env("GITHUB_DESKTOP_DIALOG_DIR", default_path);
-            }
-            if let Ok(out) = cmd.output() {
-                if out.status.success() {
-                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !p.is_empty() {
-                        return Ok(Some(p));
-                    }
-                }
-            }
+            return Ok(windows_open_dialog(
+                req.title.as_deref(),
+                req.default_path.as_deref(),
+                req.directory.unwrap_or(false),
+            ));
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = req;
@@ -558,34 +725,10 @@ pub async fn host_save_dialog(req: SaveDialogRequest) -> Result<Option<String>, 
         }
         #[cfg(target_os = "windows")]
         {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let script = r#"
-Add-Type -AssemblyName System.Windows.Forms
-$dlg = New-Object System.Windows.Forms.SaveFileDialog
-if ($env:GITHUB_DESKTOP_DIALOG_TITLE) { $dlg.Title = $env:GITHUB_DESKTOP_DIALOG_TITLE }
-if ($env:GITHUB_DESKTOP_DIALOG_PATH) { $dlg.FileName = $env:GITHUB_DESKTOP_DIALOG_PATH }
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  [Console]::Out.Write($dlg.FileName)
-}
-"#;
-            let mut cmd = Command::new("powershell");
-            cmd.args(["-NoProfile", "-STA", "-Command", script])
-                .creation_flags(CREATE_NO_WINDOW);
-            if let Some(title) = req.title {
-                cmd.env("GITHUB_DESKTOP_DIALOG_TITLE", title);
-            }
-            if let Some(default_path) = req.default_path {
-                cmd.env("GITHUB_DESKTOP_DIALOG_PATH", default_path);
-            }
-            if let Ok(out) = cmd.output() {
-                if out.status.success() {
-                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !p.is_empty() {
-                        return Ok(Some(p));
-                    }
-                }
-            }
+            return Ok(windows_save_dialog(
+                req.title.as_deref(),
+                req.default_path.as_deref(),
+            ));
         }
         #[cfg(target_os = "macos")]
         {

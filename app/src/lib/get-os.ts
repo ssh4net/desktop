@@ -102,8 +102,4 @@ export const isMacOSAndNoLongerSupportedByElectron = memoizeOne(
   () => __DARWIN__ && systemVersionLessThan('13.0')
 )
 
-export const isOSNoLongerSupportedByElectron = memoizeOne(
-  () =>
-    isMacOSAndNoLongerSupportedByElectron() ||
-    isWindowsAndNoLongerSupportedByElectron()
-)
+export const isOSNoLongerSupportedByElectron = memoizeOne(() => false)
