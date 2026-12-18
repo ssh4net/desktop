@@ -156,6 +156,7 @@ export async function fetch(
   let opts: IGitStringExecutionOptions = {
     successExitCodes: new Set([0]),
     env: await envForRemoteOperation(remote.url),
+    isBackgroundTask,
     timeoutMs,
     signal,
   }
