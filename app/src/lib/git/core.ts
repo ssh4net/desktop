@@ -114,6 +114,9 @@ export interface IGitExecutionOptions
   readonly fallbackAccount?: IAccountIdentity
 
   readonly interceptHooks?: string[]
+
+  /** Optional timeout in milliseconds after which the Git subprocess is killed. */
+  readonly timeoutMs?: number
 }
 
 /**

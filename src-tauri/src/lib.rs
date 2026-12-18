@@ -5,7 +5,7 @@ mod menu_bridge;
 mod process_bridge;
 
 use std::sync::Arc;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::host_bridge::{build_bootstrap_info, resolve_portable_data_dir};
 use crate::process_bridge::ProcessManager;
@@ -158,6 +158,7 @@ pub fn run() {
             fs_bridge::fs_symlink,
             fs_bridge::fs_realpath,
             fs_bridge::fs_utimes,
+            fs_bridge::fs_paths_exist,
             // Process & system Git bridge
             process_bridge::proc_exec,
             process_bridge::proc_spawn,
@@ -180,6 +181,7 @@ pub fn run() {
             host_bridge::host_keyring_get,
             host_bridge::host_keyring_set,
             host_bridge::host_keyring_delete,
+            host_bridge::host_classify_paths,
             host_bridge::host_log,
             host_bridge::trace_dom,
             host_bridge::trace_console,
@@ -193,6 +195,12 @@ pub fn run() {
             menu_bridge::handle_native_menu_event(app, event.id().as_ref());
         });
     }
+
+    builder = builder.on_window_event(|window, event| {
+        if let tauri::WindowEvent::Focused(focused) = event {
+            let _ = window.emit("window-focus", *focused);
+        }
+    });
 
     builder
         .build(tauri::generate_context!())

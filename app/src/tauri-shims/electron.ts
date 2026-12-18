@@ -32,6 +32,18 @@ function ensureHostEventListeners(): void {
   tauriListen<string>('native-menu-event', name => {
     ipcEmitter.emit('menu-event', {}, name)
   }).catch(() => {})
+
+  tauriListen<boolean>('window-focus', focused => {
+    ipcEmitter.emit(focused ? 'focus' : 'blur', {})
+  }).catch(() => {})
+
+  tauriInvoke<boolean>('host_window_action', { action: 'is_focused' })
+    .then(focused => {
+      if (focused) {
+        ipcEmitter.emit('focus', {})
+      }
+    })
+    .catch(() => {})
 }
 
 interface IVirtualMenuItem {

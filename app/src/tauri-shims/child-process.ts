@@ -35,6 +35,7 @@ export interface ISpawnOptions {
   readonly maxBuffer?: number
   readonly isGit?: boolean
   readonly stdinData?: string | Buffer
+  readonly timeoutMs?: number
 }
 
 class StdinWritable extends Writable {
@@ -86,6 +87,10 @@ export class TauriChildProcess extends EventEmitter {
   public attachId(id: number): void {
     this.procId = id
     this.pid = id
+    if (this.killed) {
+      tauriInvoke('proc_kill', { id }).catch(() => {})
+      return
+    }
     for (const item of this.pendingStdin.splice(0)) {
       tauriInvoke('proc_stdin', {
         id,
@@ -212,6 +217,10 @@ export function spawn(
               ? bufferToBase64(options.stdinData)
               : null,
           maxBuffer: null,
+          timeoutMs:
+            typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+              ? Math.floor(options.timeoutMs)
+              : null,
         },
       })
     )
@@ -282,6 +291,10 @@ export function execFile(
         typeof options.maxBuffer === 'number' &&
         Number.isFinite(options.maxBuffer)
           ? options.maxBuffer
+          : null,
+      timeoutMs:
+        typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+          ? Math.floor(options.timeoutMs)
           : null,
     },
   })

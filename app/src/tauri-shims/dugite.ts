@@ -28,6 +28,7 @@ export interface IGitExecutionOptions {
   readonly maxBuffer?: number
   readonly processCallback?: (process: any) => void
   readonly signal?: AbortSignal
+  readonly timeoutMs?: number
 }
 
 function serializeEnv(
@@ -99,6 +100,10 @@ export async function exec(
             Number.isFinite(options.maxBuffer)
               ? options.maxBuffer
               : null,
+          timeoutMs:
+            typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+              ? Math.floor(options.timeoutMs)
+              : null,
         },
       })
       const stdoutBuf = base64ToBuffer(res.stdoutB64)
@@ -122,6 +127,7 @@ export async function exec(
       env: options?.env,
       isGit: true,
       stdinData: options?.stdin,
+      timeoutMs: options?.timeoutMs,
     })
 
     const stdoutChunks: Buffer[] = []

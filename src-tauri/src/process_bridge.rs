@@ -2,9 +2,10 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{Deserialize, Serialize};
@@ -107,6 +108,7 @@ pub struct ProcExecRequest {
     pub env: Option<HashMap<String, Option<String>>>,
     pub stdin_b64: Option<String>,
     pub max_buffer: Option<usize>,
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -374,7 +376,31 @@ pub async fn proc_exec(req: ProcExecRequest) -> Result<ProcExecResult, ProcError
             None => Ok(Vec::new()),
         });
 
-        let status = child.wait().map_err(|e| ProcError::from_io(e, &program))?;
+        let timeout_ms = req.timeout_ms.filter(|&ms| ms > 0);
+        let status = if let Some(ms) = timeout_ms {
+            let deadline = Instant::now() + Duration::from_millis(ms);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break st,
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            let _ = stdout_thread.join();
+                            let _ = stderr_thread.join();
+                            return Err(ProcError {
+                                code: "ETIMEDOUT".to_string(),
+                                message: format!("Process '{program}' timed out after {ms}ms"),
+                            });
+                        }
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(e) => return Err(ProcError::from_io(e, &program)),
+                }
+            }
+        } else {
+            child.wait().map_err(|e| ProcError::from_io(e, &program))?
+        };
 
         let stdout_res = stdout_thread.join().unwrap_or(Ok(Vec::new()));
         let stderr_res = stderr_thread.join().unwrap_or(Ok(Vec::new()));
@@ -484,8 +510,37 @@ pub fn proc_spawn(
         }
     });
 
+    let timeout_ms = req.timeout_ms.filter(|&ms| ms > 0);
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let done_signal = Arc::new((Mutex::new(false), Condvar::new()));
+
+    if let Some(ms) = timeout_ms {
+        let wd_handle = Arc::clone(&handle);
+        let wd_timed_out = Arc::clone(&timed_out);
+        let wd_done = Arc::clone(&done_signal);
+        thread::spawn(move || {
+            let (lock, cvar) = &*wd_done;
+            let guard = match lock.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            let wait_res = cvar.wait_timeout_while(guard, Duration::from_millis(ms), |done| !*done);
+            if let Ok((done, _)) = wait_res {
+                if !*done {
+                    wd_timed_out.store(true, Ordering::SeqCst);
+                    if let Ok(mut c) = wd_handle.child.lock() {
+                        let _ = c.kill();
+                    }
+                }
+            }
+        });
+    }
+
     let mgr = Arc::clone(&manager);
     let wait_handle = Arc::clone(&handle);
+    let wait_timed_out = Arc::clone(&timed_out);
+    let wait_done = Arc::clone(&done_signal);
+    let program_for_err = program.clone();
     thread::spawn(move || {
         let _ = stdout_join.join();
         let _ = stderr_join.join();
@@ -496,23 +551,44 @@ pub fn proc_spawn(
             .map_err(|_| io::Error::new(io::ErrorKind::Other, "lock poisoned"))
             .and_then(|mut c| c.wait());
 
+        {
+            let (lock, cvar) = &*wait_done;
+            if let Ok(mut done) = lock.lock() {
+                *done = true;
+                cvar.notify_all();
+            }
+        }
+
         if let Ok(mut map) = mgr.active.lock() {
             map.remove(&id);
         }
 
-        let event = match exit_res {
-            Ok(status) => ProcExitEvent {
-                id,
-                exit_code: status.code(),
-                error_code: None,
-                error_message: None,
-            },
-            Err(err) => ProcExitEvent {
+        let event = if wait_timed_out.load(Ordering::SeqCst) {
+            ProcExitEvent {
                 id,
                 exit_code: None,
-                error_code: Some("EUNKNOWN".to_string()),
-                error_message: Some(err.to_string()),
-            },
+                error_code: Some("ETIMEDOUT".to_string()),
+                error_message: Some(format!(
+                    "Process '{}' timed out after {}ms",
+                    program_for_err,
+                    timeout_ms.unwrap_or(0)
+                )),
+            }
+        } else {
+            match exit_res {
+                Ok(status) => ProcExitEvent {
+                    id,
+                    exit_code: status.code(),
+                    error_code: None,
+                    error_message: None,
+                },
+                Err(err) => ProcExitEvent {
+                    id,
+                    exit_code: None,
+                    error_code: Some("EUNKNOWN".to_string()),
+                    error_message: Some(err.to_string()),
+                },
+            }
         };
         let _ = app.emit("proc-exit", event);
     });

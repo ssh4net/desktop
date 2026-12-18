@@ -690,3 +690,273 @@ pub fn trace_dom(text: String) {
 pub fn trace_console(level: String, text: String) {
     eprintln!("window console.{level}: {text}");
 }
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PathStorageInfo {
+    pub path: String,
+    /// "local" | "network" | "unknown"
+    pub kind: String,
+    /// Filesystem or OS drive type detail (e.g. "drive_remote", "cifs", "ext4")
+    pub detail: String,
+}
+
+fn classify_fs_type(fs_type: &str) -> (&'static str, String) {
+    let lower = fs_type.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "cifs" | "smb" | "smb2" | "smb3" | "smbfs" | "nfs" | "nfs4" | "fuse.sshfs" | "sshfs"
+        | "fuse.rclone" | "fuse.gvfsd-fuse" | "davfs" | "webdav" | "afpfs" | "9p" | "afs"
+        | "ceph" | "glusterfs" | "lustre" | "ncpfs" | "ocfs2" | "vmhgfs" | "vboxsf" => {
+            ("network", lower)
+        }
+        "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "zfs" | "f2fs" | "ntfs" | "ntfs3" | "vfat"
+        | "exfat" | "apfs" | "hfs" | "tmpfs" | "overlay" | "reiserfs" | "jfs" => ("local", lower),
+        // WSL `drvfs` can back either local Windows drives (C:) or mapped SMB
+        // shares (W:), so leave it unknown to let user path rules decide.
+        _ => ("unknown", lower),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn unescape_mountinfo_path(raw: &str) -> String {
+    raw.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_mountinfo(contents: &str) -> Vec<(String, String)> {
+    let mut mounts = Vec::new();
+    for line in contents.lines() {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        let left_fields: Vec<&str> = left.split_whitespace().collect();
+        let right_fields: Vec<&str> = right.split_whitespace().collect();
+        if left_fields.len() < 5 || right_fields.is_empty() {
+            continue;
+        }
+        let mount_point = unescape_mountinfo_path(left_fields[4]);
+        let fs_type = right_fields[0].to_string();
+        mounts.push((mount_point, fs_type));
+    }
+    mounts
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn classify_from_mount_table(path: &str, mounts: &[(String, String)]) -> PathStorageInfo {
+    let normalized = path.trim_end_matches('/');
+    let cmp_path = if normalized.is_empty() {
+        "/"
+    } else {
+        normalized
+    };
+
+    let mut best: Option<(&str, &str)> = None;
+    for (mp, fs_type) in mounts {
+        let mp_norm = mp.trim_end_matches('/');
+        let mp_cmp = if mp_norm.is_empty() { "/" } else { mp_norm };
+        let matches = if mp_cmp == "/" {
+            cmp_path.starts_with('/')
+        } else {
+            cmp_path == mp_cmp
+                || (cmp_path.starts_with(mp_cmp)
+                    && cmp_path.as_bytes().get(mp_cmp.len()) == Some(&b'/'))
+        };
+        if matches {
+            let better = match best {
+                None => true,
+                Some((prev_mp, _)) => mp_cmp.len() > prev_mp.len(),
+            };
+            if better {
+                best = Some((mp_cmp, fs_type.as_str()));
+            }
+        }
+    }
+
+    match best {
+        Some((_, fs_type)) => {
+            let (kind, detail) = classify_fs_type(fs_type);
+            PathStorageInfo {
+                path: path.to_string(),
+                kind: kind.to_string(),
+                detail,
+            }
+        }
+        None => PathStorageInfo {
+            path: path.to_string(),
+            kind: "unknown".to_string(),
+            detail: "unmatched".to_string(),
+        },
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_mount_output(contents: &str) -> Vec<(String, String)> {
+    // Format: "<device> on <mount_point> (<fstype>, opt1, opt2)"
+    let mut mounts = Vec::new();
+    for line in contents.lines() {
+        let Some((_, rest)) = line.split_once(" on ") else {
+            continue;
+        };
+        let Some((mount_point, paren)) = rest.rsplit_once(" (") else {
+            continue;
+        };
+        let fs_type = paren
+            .trim_end_matches(')')
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !mount_point.is_empty() && !fs_type.is_empty() {
+            mounts.push((mount_point.to_string(), fs_type.to_string()));
+        }
+    }
+    mounts
+}
+
+#[cfg(target_os = "windows")]
+fn classify_windows_path(path: &str) -> PathStorageInfo {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+    }
+
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_REMOTE: u32 = 4;
+    const DRIVE_CDROM: u32 = 5;
+    const DRIVE_RAMDISK: u32 = 6;
+
+    let trimmed = path.trim();
+    if trimmed.starts_with(r"\\?\UNC\") || trimmed.starts_with(r"\\") {
+        // Note: `\\?\C:\...` is a local extended-length path, not UNC.
+        if !trimmed.starts_with(r"\\?\") || trimmed.starts_with(r"\\?\UNC\") {
+            return PathStorageInfo {
+                path: path.to_string(),
+                kind: "network".to_string(),
+                detail: "unc".to_string(),
+            };
+        }
+    }
+
+    let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    let bytes = stripped.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_uppercase();
+        let root_utf16: Vec<u16> = format!("{drive}:\\\0").encode_utf16().collect();
+        // SAFETY: `root_utf16` is a valid NUL-terminated UTF-16 string.
+        let drive_type = unsafe { GetDriveTypeW(root_utf16.as_ptr()) };
+        let (kind, detail) = match drive_type {
+            DRIVE_REMOTE => ("network", "drive_remote"),
+            DRIVE_FIXED => ("local", "drive_fixed"),
+            DRIVE_RAMDISK => ("local", "drive_ramdisk"),
+            DRIVE_REMOVABLE => ("local", "drive_removable"),
+            DRIVE_CDROM => ("local", "drive_cdrom"),
+            _ => ("unknown", "drive_unknown"),
+        };
+        return PathStorageInfo {
+            path: path.to_string(),
+            kind: kind.to_string(),
+            detail: detail.to_string(),
+        };
+    }
+
+    PathStorageInfo {
+        path: path.to_string(),
+        kind: "unknown".to_string(),
+        detail: "unrecognized".to_string(),
+    }
+}
+
+/// Non-root OS heuristic to classify repository paths as local vs network/SMB.
+#[tauri::command]
+pub async fn host_classify_paths(paths: Vec<String>) -> Result<Vec<PathStorageInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            Ok(paths.iter().map(|p| classify_windows_path(p)).collect())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mounts = fs::read_to_string("/proc/self/mountinfo")
+                .map(|s| parse_linux_mountinfo(&s))
+                .unwrap_or_default();
+            Ok(paths
+                .iter()
+                .map(|p| classify_from_mount_table(p, &mounts))
+                .collect())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mounts = Command::new("mount")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| parse_macos_mount_output(&String::from_utf8_lossy(&o.stdout)))
+                .unwrap_or_default();
+            Ok(paths
+                .iter()
+                .map(|p| classify_from_mount_table(p, &mounts))
+                .collect())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        {
+            Ok(paths
+                .into_iter()
+                .map(|path| PathStorageInfo {
+                    path,
+                    kind: "unknown".to_string(),
+                    detail: "unsupported".to_string(),
+                })
+                .collect())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_from_mount_table, parse_linux_mountinfo, parse_macos_mount_output};
+
+    #[test]
+    fn classifies_linux_mountinfo_entries() {
+        let sample = "\
+22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw
+54 22 0:42 / /mnt/nas/work rw,relatime - cifs //nas/work rw
+55 22 0:43 / /mnt/e rw,noatime - drvfs E:\\ rw
+";
+        let mounts = parse_linux_mountinfo(sample);
+        assert_eq!(
+            classify_from_mount_table("/home/vlad/repo", &mounts).kind,
+            "local"
+        );
+        assert_eq!(
+            classify_from_mount_table("/mnt/nas/work/proj", &mounts).kind,
+            "network"
+        );
+        assert_eq!(
+            classify_from_mount_table("/mnt/e/GH/desktop", &mounts).kind,
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn classifies_macos_mount_output() {
+        let sample = "\
+/dev/disk3s1 on / (apfs, sealed, local, read-only)
+//vlad@nas/code on /Volumes/Code Share (smbfs, nodev, nosuid)
+";
+        let mounts = parse_macos_mount_output(sample);
+        assert_eq!(
+            classify_from_mount_table("/Users/vlad/repo", &mounts).kind,
+            "local"
+        );
+        assert_eq!(
+            classify_from_mount_table("/Volumes/Code Share/Photonia", &mounts).kind,
+            "network"
+        );
+    }
+}

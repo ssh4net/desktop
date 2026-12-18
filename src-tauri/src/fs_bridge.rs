@@ -522,3 +522,19 @@ pub async fn fs_utimes(path: String, _atime_ms: f64, _mtime_ms: f64) -> Result<(
     .await
     .map_err(|e| FsError::invalid(format!("Task join error: {e}")))?
 }
+
+/// Batch existence check for multiple paths in a single IPC call.
+#[tauri::command]
+pub async fn fs_paths_exist(paths: Vec<String>) -> Result<Vec<bool>, FsError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(paths
+            .into_iter()
+            .map(|p| {
+                let resolved = resolve_virtual_path(&p);
+                Path::new(&resolved).exists()
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| FsError::invalid(format!("Task join error: {e}")))?
+}
