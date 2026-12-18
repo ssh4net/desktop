@@ -182,7 +182,9 @@ fn sanitize_git_config_parameters(raw: &str) -> String {
         }
         let mut token = String::new();
         if ch == '\'' {
-            token.push(chars.next().unwrap());
+            if let Some(quote) = chars.next() {
+                token.push(quote);
+            }
             for c in chars.by_ref() {
                 token.push(c);
                 if c == '\'' {
@@ -194,7 +196,9 @@ fn sanitize_git_config_parameters(raw: &str) -> String {
                 if c.is_whitespace() {
                     break;
                 }
-                token.push(chars.next().unwrap());
+                if let Some(next_ch) = chars.next() {
+                    token.push(next_ch);
+                }
             }
         }
 
@@ -336,9 +340,36 @@ fn read_capped<R: Read>(mut reader: R, cap: Option<usize>) -> Result<Vec<u8>, bo
     }
 }
 
+fn validate_exec_request(req: &ProcExecRequest) -> Result<(), ProcError> {
+    if let Some(program) = &req.program {
+        if program.bytes().any(|b| b == 0) {
+            return Err(ProcError {
+                code: "EINVAL".to_string(),
+                message: "Program path contains NUL byte".to_string(),
+            });
+        }
+    }
+    if let Some(cwd) = &req.cwd {
+        if cwd.bytes().any(|b| b == 0) {
+            return Err(ProcError {
+                code: "EINVAL".to_string(),
+                message: "Working directory contains NUL byte".to_string(),
+            });
+        }
+    }
+    if req.args.iter().any(|arg| arg.bytes().any(|b| b == 0)) {
+        return Err(ProcError {
+            code: "EINVAL".to_string(),
+            message: "Process argument contains NUL byte".to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Fast one-shot process execution (no event-bus round trips).
 #[tauri::command]
 pub async fn proc_exec(req: ProcExecRequest) -> Result<ProcExecResult, ProcError> {
+    validate_exec_request(&req)?;
     tauri::async_runtime::spawn_blocking(move || {
         let (program, mut cmd) = build_command(&req);
         cmd.stdin(if req.stdin_b64.is_some() {
@@ -435,6 +466,7 @@ pub fn proc_spawn(
     manager: State<'_, Arc<ProcessManager>>,
     req: ProcExecRequest,
 ) -> Result<u64, ProcError> {
+    validate_exec_request(&req)?;
     let (program, mut cmd) = build_command(&req);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -548,7 +580,7 @@ pub fn proc_spawn(
         let exit_res = wait_handle
             .child
             .lock()
-            .map_err(|_| io::Error::new(io::ErrorKind::Other, "lock poisoned"))
+            .map_err(|_| io::Error::other("lock poisoned"))
             .and_then(|mut c| c.wait());
 
         {

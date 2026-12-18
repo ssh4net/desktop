@@ -202,15 +202,20 @@ pub fn run() {
         }
     });
 
-    builder
-        .build(tauri::generate_context!())
-        .expect("error while building GitHub Desktop Lite")
-        .run(|app_handle, event| {
-            if let tauri::RunEvent::Exit = event {
-                deep_link::cleanup_deep_link_listener();
-                if let Some(mgr) = app_handle.try_state::<Arc<ProcessManager>>() {
-                    mgr.kill_all();
+    match builder.build(tauri::generate_context!()) {
+        Ok(app) => {
+            app.run(|app_handle, event| {
+                if let tauri::RunEvent::Exit = event {
+                    deep_link::cleanup_deep_link_listener();
+                    if let Some(mgr) = app_handle.try_state::<Arc<ProcessManager>>() {
+                        mgr.kill_all();
+                    }
                 }
-            }
-        });
+            });
+        }
+        Err(err) => {
+            eprintln!("Fatal error building GitHub Desktop Lite: {err}");
+            std::process::exit(1);
+        }
+    }
 }

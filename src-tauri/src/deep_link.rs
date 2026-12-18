@@ -196,7 +196,7 @@ pub fn host_register_oauth_protocol() -> Result<(), String> {
                 return Err("Failed to register OAuth protocol handler in HKCU".to_string());
             }
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -222,7 +222,7 @@ pub fn host_register_oauth_protocol() -> Result<(), String> {
                 &format!("x-scheme-handler/{OAUTH_PROTOCOL_SCHEME}"),
             ])
             .status();
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]

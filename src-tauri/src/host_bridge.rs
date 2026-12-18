@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -166,25 +166,99 @@ pub fn host_get_path(kind: String) -> Result<String, String> {
         .ok_or_else(|| format!("Unable to resolve path for '{kind}'"))
 }
 
-#[tauri::command]
-pub fn host_open_external(url: String) -> Result<bool, String> {
-    let status = if cfg!(target_os = "macos") {
-        Command::new("open").arg(&url).status()
-    } else if cfg!(target_os = "windows") {
-        Command::new("cmd").args(["/C", "start", "", &url]).status()
+fn validate_external_url(url: &str) -> Result<&str, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("URL must not be empty".to_string());
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("URL contains invalid control characters".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
+    {
+        Ok(trimmed)
     } else {
-        Command::new("xdg-open").arg(&url).status()
+        Err(
+            "Blocked external URL with disallowed scheme (only http, https, mailto allowed)"
+                .to_string(),
+        )
+    }
+}
+
+fn validate_local_path(path: &str) -> Result<&str, String> {
+    if path.is_empty() {
+        return Err("Path must not be empty".to_string());
+    }
+    if path.bytes().any(|b| b == 0) {
+        return Err("Path contains invalid NUL byte".to_string());
+    }
+    Ok(path)
+}
+
+#[cfg(target_os = "windows")]
+fn open_with_os_shell(target: &str) -> Result<bool, String> {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    const SW_SHOWNORMAL: i32 = 1;
+    let op: Vec<u16> = "open\0".encode_utf16().collect();
+    let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `op` and `file` are valid NUL-terminated UTF-16 buffers that stay
+    // alive for the duration of the `ShellExecuteW` call. Using `ShellExecuteW`
+    // directly avoids `cmd.exe` shell metacharacter injection.
+    let res = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    Ok(res > 32)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_with_os_shell(target: &str) -> Result<bool, String> {
+    let status = if cfg!(target_os = "macos") {
+        Command::new("open").arg(target).status()
+    } else {
+        Command::new("xdg-open").arg(target).status()
     };
 
     match status {
         Ok(s) => Ok(s.success()),
-        Err(e) => Err(format!("Failed to open '{url}': {e}")),
+        Err(e) => Err(format!("Failed to open '{target}': {e}")),
     }
 }
 
 #[tauri::command]
+pub fn host_open_external(url: String) -> Result<bool, String> {
+    let valid_url = validate_external_url(&url)?;
+    open_with_os_shell(valid_url)
+}
+
+#[tauri::command]
 pub fn host_open_path(path: String) -> Result<String, String> {
-    match host_open_external(path) {
+    let valid_path = validate_local_path(&path)?;
+    if !Path::new(valid_path).exists() {
+        return Ok(format!("Path does not exist: {valid_path}"));
+    }
+    match open_with_os_shell(valid_path) {
         Ok(true) => Ok(String::new()),
         Ok(false) => Ok("Failed to open path".to_string()),
         Err(e) => Ok(e),
@@ -193,7 +267,8 @@ pub fn host_open_path(path: String) -> Result<String, String> {
 
 #[tauri::command]
 pub fn host_show_item_in_folder(path: String) -> Result<(), String> {
-    let target = PathBuf::from(&path);
+    let valid_path = validate_local_path(&path)?;
+    let target = PathBuf::from(valid_path);
     let dir = if target.is_dir() {
         target
     } else {
@@ -201,10 +276,10 @@ pub fn host_show_item_in_folder(path: String) -> Result<(), String> {
     };
 
     if cfg!(target_os = "macos") {
-        let _ = Command::new("open").args(["-R", &path]).spawn();
+        let _ = Command::new("open").args(["-R", valid_path]).spawn();
     } else if cfg!(target_os = "windows") {
         let _ = Command::new("explorer")
-            .arg(format!("/select,{path}"))
+            .arg(format!("/select,{valid_path}"))
             .spawn();
     } else {
         let _ = Command::new("xdg-open").arg(dir).spawn();
@@ -919,7 +994,22 @@ pub async fn host_classify_paths(paths: Vec<String>) -> Result<Vec<PathStorageIn
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_from_mount_table, parse_linux_mountinfo, parse_macos_mount_output};
+    use super::{
+        classify_from_mount_table, parse_linux_mountinfo, parse_macos_mount_output,
+        validate_external_url,
+    };
+
+    #[test]
+    fn validates_external_url_schemes() {
+        assert!(validate_external_url("https://github.com/owner/repo?a=1&b=2").is_ok());
+        assert!(validate_external_url("http://localhost:3000").is_ok());
+        assert!(validate_external_url("mailto:user@example.com").is_ok());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("ms-msdt:/id").is_err());
+        assert!(validate_external_url("https://github.com/a\nb").is_err());
+        assert!(validate_external_url("").is_err());
+    }
 
     #[test]
     fn classifies_linux_mountinfo_entries() {
