@@ -5,6 +5,8 @@ import { Dispatcher } from '../dispatcher'
 import { TabBar, TabBarType } from '../tab-bar'
 import { Accounts } from './accounts'
 import { Advanced } from './advanced'
+import { SyncPreferences } from './sync'
+import { ISyncSettings } from '../../models/sync-settings'
 import { Git } from './git'
 import { assertNever } from '../../lib/fatal-error'
 import { Dialog, DialogFooter, DialogError } from '../dialog'
@@ -92,6 +94,8 @@ interface IPreferencesProps {
   readonly dispatcher: Dispatcher
   readonly accounts: ReadonlyArray<Account>
   readonly repository: Repository | null
+  readonly repositories: ReadonlyArray<Repository>
+  readonly syncSettings: ISyncSettings
   readonly onDismissed: () => void
   readonly useWindowsOpenSSH: boolean
   readonly showCommitLengthWarning: boolean
@@ -177,6 +181,7 @@ interface IPreferencesState {
    */
   readonly existingLockFilePath?: string
   readonly repositoryIndicatorsEnabled: boolean
+  readonly syncSettings: ISyncSettings
 
   readonly initiallySelectedTheme: ApplicationTheme
   readonly initiallySelectedTabSize: number
@@ -259,6 +264,7 @@ export class Preferences extends React.Component<
       availableShells: [],
       selectedShell: this.props.selectedShell,
       repositoryIndicatorsEnabled: this.props.repositoryIndicatorsEnabled,
+      syncSettings: this.props.syncSettings,
       initiallySelectedTheme: this.props.selectedTheme,
       initiallySelectedTabSize: this.props.selectedTabSize,
       alwaysShowWorktreeList: this.props.alwaysShowWorktreeList,
@@ -428,6 +434,10 @@ export class Preferences extends React.Component<
               <Octicon className="icon" symbol={octicons.question} />
               Prompts
             </span>
+            <span id={this.getTabId(PreferencesTab.SyncAndStorage)}>
+              <Octicon className="icon" symbol={octicons.sync} />
+              Sync &amp; Storage
+            </span>
             <span id={this.getTabId(PreferencesTab.Advanced)}>
               <Octicon className="icon" symbol={octicons.gear} />
               Advanced
@@ -468,6 +478,9 @@ export class Preferences extends React.Component<
         break
       case PreferencesTab.Prompts:
         suffix = 'prompts'
+        break
+      case PreferencesTab.SyncAndStorage:
+        suffix = 'sync'
         break
       case PreferencesTab.Advanced:
         suffix = 'advanced'
@@ -751,6 +764,22 @@ export class Preferences extends React.Component<
         )
         break
       }
+      case PreferencesTab.SyncAndStorage: {
+        View = (
+          <SyncPreferences
+            repositoryIndicatorsEnabled={this.state.repositoryIndicatorsEnabled}
+            syncSettings={this.state.syncSettings}
+            repositories={this.props.repositories}
+            onRepositoryIndicatorsEnabledChanged={
+              this.onRepositoryIndicatorsEnabledChanged
+            }
+            onSyncSettingsChanged={this.onSyncSettingsChanged}
+            onRefreshAllRepositories={this.onRefreshAllRepositories}
+            onReclassifyAllRepositories={this.onReclassifyAllRepositories}
+          />
+        )
+        break
+      }
       case PreferencesTab.Advanced: {
         View = (
           <Advanced
@@ -1002,6 +1031,21 @@ export class Preferences extends React.Component<
     alwaysShowWorktreeList: boolean
   ) => {
     this.setState({ alwaysShowWorktreeList })
+  }
+
+  private onSyncSettingsChanged = (syncSettings: ISyncSettings) => {
+    this.setState({ syncSettings })
+  }
+
+  private onRefreshAllRepositories = () => {
+    this.props.dispatcher.updateSyncSettings(this.state.syncSettings)
+    this.props.dispatcher.refreshAllRepositories()
+  }
+
+  private onReclassifyAllRepositories = async () => {
+    this.props.dispatcher.updateSyncSettings(this.state.syncSettings)
+    await this.props.dispatcher.reclassifyAllRepositories()
+    this.forceUpdate()
   }
 
   private renderFooter() {
@@ -1270,6 +1314,8 @@ export class Preferences extends React.Component<
     if (this.state.preferAbsoluteDates !== undefined) {
       dispatcher.setPreferAbsoluteDates(this.state.preferAbsoluteDates)
     }
+
+    dispatcher.updateSyncSettings(this.state.syncSettings)
 
     this.props.onDismissed()
   }

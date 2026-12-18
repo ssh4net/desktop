@@ -22,11 +22,11 @@ import { DiffSelectionType, DiffSelection } from '../../models/diff'
 import { Repository } from '../../models/repository'
 import { IAheadBehind } from '../../models/branch'
 import { fatalError } from '../../lib/fatal-error'
-import { isMergeHeadSet, isSquashMsgSet } from './merge'
 import { getBinaryPaths } from './diff'
 import { getRebaseInternalState } from './rebase'
 import { RebaseInternalState } from '../../models/rebase'
-import { isCherryPickHeadFound } from './cherry-pick'
+import { join } from 'path'
+import { pathsExistBatch } from '../path-exists'
 import { git } from '.'
 
 /** The encapsulation of the result from 'git status' */
@@ -183,6 +183,19 @@ function convertToAppStatus(
 // inside `app/src/lib/status-parser.ts` for convenience
 const conflictStatusCodes = ['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']
 
+export interface IStatusOptions {
+  readonly includeUntracked?: boolean
+  readonly untrackedFilesMode?: 'all' | 'normal' | 'no'
+  readonly rejectOnError?: boolean
+  /**
+   * When true, omits `--no-optional-locks` so Git can refresh the `.git/index`
+   * stat cache (critical for avoiding full-file re-hashing on SMB mounts).
+   */
+  readonly allowOptionalLocks?: boolean
+  /** Optional subprocess timeout in milliseconds. */
+  readonly timeoutMs?: number
+}
+
 /**
  *  Retrieve the status for a given repository,
  *  and fail gracefully if the location is not a Git repository
@@ -206,13 +219,35 @@ export async function getStatus(
 ): Promise<IStatusResult | null>
 export async function getStatus(
   repository: Repository,
-  includeUntracked = true,
-  rejectOnError = false
+  options: IStatusOptions
+): Promise<IStatusResult | null>
+export async function getStatus(
+  repository: Repository,
+  includeUntrackedOrOptions: boolean | IStatusOptions = true,
+  rejectOnErrorArg = false
 ): Promise<IStatusResult | null> {
+  const options: IStatusOptions =
+    typeof includeUntrackedOrOptions === 'object'
+      ? includeUntrackedOrOptions
+      : {
+          includeUntracked: includeUntrackedOrOptions,
+          rejectOnError: rejectOnErrorArg,
+        }
+
+  const includeUntracked = options.includeUntracked ?? true
+  const rejectOnError = options.rejectOnError ?? false
+  const allowOptionalLocks = options.allowOptionalLocks ?? false
+  const untrackedFlag =
+    options.untrackedFilesMode !== undefined
+      ? [`--untracked-files=${options.untrackedFilesMode}`]
+      : includeUntracked
+      ? ['--untracked-files=all']
+      : []
+
   const args = [
-    '--no-optional-locks',
+    ...(allowOptionalLocks ? [] : ['--no-optional-locks']),
     'status',
-    ...(includeUntracked ? ['--untracked-files=all'] : []),
+    ...untrackedFlag,
     '--branch',
     '--porcelain=2',
     '-z',
@@ -221,6 +256,7 @@ export async function getStatus(
   const { stdout, exitCode } = await git(args, repository.path, 'getStatus', {
     successExitCodes: new Set(rejectOnError ? [0] : [0, 128]),
     encoding: 'buffer',
+    timeoutMs: options.timeoutMs,
   })
 
   if (exitCode === 128) {
@@ -234,11 +270,27 @@ export async function getStatus(
   const headers = parsed.filter(isStatusHeader)
   const entries = parsed.filter(isStatusEntry)
 
-  const mergeHeadFound = await isMergeHeadSet(repository)
+  // Batch the 4 `.git/*_HEAD` / `SQUASH_MSG` existence checks into a single
+  // IPC call instead of 4 sequential SMB round-trips.
+  const gitDir = repository.resolvedGitDir
+  const [
+    mergeHeadFound,
+    rebaseHeadFound,
+    isCherryPickingHeadFound,
+    squashMsgFound,
+  ] = await pathsExistBatch([
+    join(gitDir, 'MERGE_HEAD'),
+    join(gitDir, 'REBASE_HEAD'),
+    join(gitDir, 'CHERRY_PICK_HEAD'),
+    join(gitDir, 'SQUASH_MSG'),
+  ])
+
   const conflictedFilesInIndex = entries.filter(e =>
     conflictStatusCodes.includes(e.statusCode)
   )
-  const rebaseInternalState = await getRebaseInternalState(repository)
+  const rebaseInternalState = rebaseHeadFound
+    ? await getRebaseInternalState(repository)
+    : null
 
   const conflictDetails = await getConflictDetails(
     repository,
@@ -267,10 +319,6 @@ export async function getStatus(
   })
 
   const workingDirectory = WorkingDirectoryStatus.fromFiles([...files.values()])
-
-  const isCherryPickingHeadFound = await isCherryPickHeadFound(repository)
-
-  const squashMsgFound = await isSquashMsgSet(repository)
 
   return {
     currentBranch,

@@ -1,6 +1,7 @@
 import { isolateGitConfig } from '../../helpers/git-config'
 import assert from 'node:assert'
 import { describe, it } from 'node:test'
+import { DEFAULT_LOCAL_LANE_CONFIG } from '../../../src/models/sync-settings'
 import {
   mkdir,
   readFile,
@@ -1111,7 +1112,14 @@ describe('AppStore assisted commit runs', () => {
       await writeFile(join(repository.path, 'other'), 'new unselected\n')
       reader = h.appStore._loadStatus(repository)
       await h.appStore._refreshRepository(repository)
-      await h.appStore['refreshIndicatorForRepository'](repository)
+      await h.appStore['syncRepositoryFromScheduler']({
+        repository,
+        lane: 'local',
+        laneConfig: DEFAULT_LOCAL_LANE_CONFIG,
+        forced: false,
+        isSelected: false,
+        lastFetchAt: null,
+      })
       await h.appStore['updateChangesWorkingDirectoryDiff'](repository)
       return wholeSelectionResponse(analysis)
     })

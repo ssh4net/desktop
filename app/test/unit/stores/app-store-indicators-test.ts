@@ -112,19 +112,27 @@ describe('AppStore repository indicators', () => {
     assert.notStrictEqual(repository, updatedRepository)
     assert.notStrictEqual(repository.hash, updatedRepository.hash)
     assert.deepStrictEqual(
-      appStore['repositoryIndicatorUpdater']['getRepositories'](),
-      [otherRepository]
+      appStore['repositorySyncScheduler']['getRepositories'](),
+      [updatedRepository, otherRepository]
+    )
+    assert.strictEqual(
+      appStore['repositorySyncScheduler']['getSelectedRepositoryId'](),
+      repository.id
     )
   })
 
-  it('excludes the selected repository when its instance is unchanged', () => {
+  it('tracks the selected repository id when its instance is unchanged', () => {
     const repository = new Repository('/repositories/selected', 1, null, false)
     appStore['repositories'] = [repository]
     appStore['selectedRepository'] = repository
 
     assert.deepStrictEqual(
-      appStore['repositoryIndicatorUpdater']['getRepositories'](),
-      []
+      appStore['repositorySyncScheduler']['getRepositories'](),
+      [repository]
+    )
+    assert.strictEqual(
+      appStore['repositorySyncScheduler']['getSelectedRepositoryId'](),
+      repository.id
     )
   })
 
@@ -136,10 +144,14 @@ describe('AppStore repository indicators', () => {
     appStore['repositories'] = repositories
     appStore['selectedRepository'] = null
 
-    const result = appStore['repositoryIndicatorUpdater']['getRepositories']()
+    const result = appStore['repositorySyncScheduler']['getRepositories']()
 
     assert.deepStrictEqual(result, repositories)
     assert.notStrictEqual(result, repositories)
+    assert.strictEqual(
+      appStore['repositorySyncScheduler']['getSelectedRepositoryId'](),
+      null
+    )
   })
 
   it('keeps the changes view and repository indicator in sync when switching to Changes', async t => {
@@ -254,8 +266,12 @@ describe('AppStore repository indicators', () => {
     appStore['selectedRepository'] = selectedRepository
 
     assert.deepStrictEqual(
-      appStore['repositoryIndicatorUpdater']['getRepositories'](),
+      appStore['repositorySyncScheduler']['getRepositories'](),
       repositories
+    )
+    assert.strictEqual(
+      appStore['repositorySyncScheduler']['getSelectedRepositoryId'](),
+      null
     )
   })
 })

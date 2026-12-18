@@ -16,6 +16,7 @@ import { ICommitIdentitySettings } from './managed-commit-identity'
 import { CommitIdentity } from '../models/commit-identity'
 import { IDiff, ImageDiffType } from '../models/diff'
 import { Repository, ILocalRepositoryState } from '../models/repository'
+import { ISyncSettings } from '../models/sync-settings'
 import { Branch, IAheadBehind } from '../models/branch'
 import { Tip } from '../models/tip'
 import { Commit } from '../models/commit'
@@ -110,6 +111,9 @@ export interface IAppState {
    * A cache of the latest repository state values, keyed by the repository id
    */
   readonly localRepositoryStateLookup: Map<number, ILocalRepositoryState>
+
+  /** User-configurable two-lane logarithmic sync & storage mount settings */
+  readonly syncSettings: ISyncSettings
 
   readonly selectedState: PossibleSelections | null
 
@@ -359,7 +363,7 @@ export interface IAppState {
    * Whether or not the app should update the repository indicators (the
    * blue dot and the ahead/behind arrows in the repository list used to
    * indicate that the repository has uncommitted changes or is out of sync
-   * with its remote) in the background. See `RepositoryIndicatorUpdater`
+   * with its remote) in the background. See `RepositorySyncScheduler`
    * for more information
    */
   readonly repositoryIndicatorsEnabled: boolean

@@ -401,7 +401,23 @@ import {
 } from '../copilot-conflict-resolution-error'
 import { getDefaultDir } from '../../ui/lib/default-dir'
 import { WorkflowPreferences } from '../../models/workflow-preferences'
-import { RepositoryIndicatorUpdater } from './helpers/repository-indicator-updater'
+import {
+  ISyncJobContext,
+  RepositorySyncScheduler,
+} from './helpers/repository-sync-scheduler'
+import { RepositorySyncMetadataStore } from './helpers/repository-sync-metadata'
+import {
+  ISyncSettings,
+  loadSyncSettings,
+  normalizePathForMatching,
+  RepositoryStorageOverride,
+  saveSyncSettings,
+} from '../../models/sync-settings'
+import {
+  classifyPathsWithOS,
+  clearOSDetectionCache,
+  resolveRepositoryStorageLane,
+} from '../storage-classification'
 import { isAttributableEmailFor } from '../email'
 import { TrashNameLabel } from '../../ui/lib/context-menu'
 import { GitError as DugiteError } from 'dugite'
@@ -589,10 +605,8 @@ const repositoryIndicatorsEnabledKey = 'enable-repository-indicators'
 // switching between apps does not result in excessive fetching in the app
 const BackgroundFetchMinimumInterval = 30 * 60 * 1000
 
-/**
- * Wait 2 minutes before refreshing repository indicators
- */
-const InitialRepositoryIndicatorTimeout = 2 * 60 * 1000
+/** Defer 24-hour branch pruning after selecting a repo so it never stalls initial SMB opens. */
+const BranchPrunerStartupDelayMs = 45 * 1000
 
 const MaxInvalidFoldersToDisplay = 3
 
@@ -664,8 +678,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private currentBackgroundFetcher: BackgroundFetcher | null = null
 
   private currentBranchPruner: BranchPruner | null = null
+  private currentBranchPrunerTimer: number | null = null
 
-  private readonly repositoryIndicatorUpdater: RepositoryIndicatorUpdater
+  private readonly repositorySyncMetadata = new RepositorySyncMetadataStore()
+  private syncSettings: ISyncSettings = loadSyncSettings()
+  private readonly repositorySyncScheduler: RepositorySyncScheduler
+  private readonly inFlightRefreshes = new Map<
+    number,
+    { promise: Promise<void>; pending: boolean }
+  >()
 
   private showWelcomeFlow = false
   private focusCommitMessage = false
@@ -962,16 +983,24 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.repositoryIndicatorsEnabled =
       getBoolean(repositoryIndicatorsEnabledKey) ?? true
 
-    this.repositoryIndicatorUpdater = new RepositoryIndicatorUpdater(
-      this.getRepositoriesForIndicatorRefresh,
-      this.refreshIndicatorForRepository
+    this.repositorySyncScheduler = new RepositorySyncScheduler(
+      () => [...this.repositories],
+      () =>
+        this.selectedRepository instanceof Repository
+          ? this.selectedRepository.id
+          : null,
+      () => this.syncSettings,
+      this.repositorySyncMetadata,
+      this.syncRepositoryFromScheduler,
+      () => {
+        this.refreshSidebarSyncMetadata()
+        this.emitUpdate()
+      }
     )
 
-    window.setTimeout(() => {
-      if (this.repositoryIndicatorsEnabled) {
-        this.repositoryIndicatorUpdater.start()
-      }
-    }, InitialRepositoryIndicatorTimeout)
+    if (this.repositoryIndicatorsEnabled) {
+      this.repositorySyncScheduler.start()
+    }
 
     this.notificationsStore.onChecksFailedNotification(
       this.onChecksFailedNotification
@@ -1424,6 +1453,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       repositories,
       recentRepositories: this.recentRepositories,
       localRepositoryStateLookup: this.localRepositoryStateLookup,
+      syncSettings: this.syncSettings,
       windowState: this.windowState,
       windowZoomFactor: this.windowZoomFactor,
       appIsFocused: this.appIsFocused,
@@ -2419,6 +2449,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.updateBranchProtectionsFromAPI(repository)
 
     this.notificationsStore.selectRepository(repository)
+    this.repositorySyncMetadata.recordFocused(refreshedRepository.path)
 
     return this._selectRepositoryRefreshTasks(
       refreshedRepository,
@@ -2497,6 +2528,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   private stopBackgroundPruner() {
+    if (this.currentBranchPrunerTimer !== null) {
+      window.clearTimeout(this.currentBranchPrunerTimer)
+      this.currentBranchPrunerTimer = null
+    }
     const pruner = this.currentBranchPruner
 
     if (pruner !== null) {
@@ -2520,7 +2555,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
       repository => this._refreshRepository(repository)
     )
     this.currentBranchPruner = pruner
-    this.currentBranchPruner.start()
+    this.currentBranchPrunerTimer = window.setTimeout(() => {
+      this.currentBranchPrunerTimer = null
+      if (this.currentBranchPruner === pruner) {
+        void pruner.start()
+      }
+    }, BranchPrunerStartupDelayMs)
   }
 
   public async _refreshIssues(repository: Repository) {
@@ -2680,6 +2720,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
       fatalError(
         `We should only have on background fetcher active at once, but we're trying to start background fetching on ${repository.name} while another background fetcher is still active!`
       )
+    }
+
+    // When the two-lane RepositorySyncScheduler is enabled, it already manages
+    // periodic status & fetch updates for both selected and idle repositories
+    // (including non-GitHub remotes) with configurable timeouts and intervals.
+    if (this.repositoryIndicatorsEnabled) {
+      return
     }
 
     if (!repository.gitHubRepository) {
@@ -3257,14 +3304,34 @@ export class AppStore extends TypedBaseStore<IAppState> {
     clearPartialState: boolean = false,
     propagateErrors: boolean = false
   ): Promise<IStatusResult | null> {
+    const { lane } = resolveRepositoryStorageLane(
+      repository.path,
+      this.syncSettings
+    )
+    const untrackedFilesMode =
+      lane === 'network' && this.syncSettings.useNormalUntrackedOnNetwork
+        ? 'normal'
+        : 'all'
+    const allowOptionalLocks =
+      this.syncSettings.refreshIndexCacheOnForeground && !propagateErrors
+
     return this.assistedCommits.readers.loadStatus(
       repository,
       clearPartialState,
       propagateErrors,
       async () => {
-        const status = await this.gitStoreCache
-          .get(repository)
-          .loadStatus({ propagateErrors })
+        const status = await this.gitStoreCache.get(repository).loadStatus({
+          propagateErrors,
+          untrackedFilesMode,
+          allowOptionalLocks,
+        })
+        if (status !== null) {
+          this.repositorySyncMetadata.recordStatusSuccess(
+            repository.path,
+            status.branchAheadBehind || null,
+            status.workingDirectory.files.length
+          )
+        }
         this.updateSidebarIndicator(repository, status)
         if (status === null) {
           this.emitUpdate()
@@ -4442,9 +4509,47 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _refreshRepository(repository: Repository): Promise<void> {
-    return this.assistedCommits.readers.refresh(repository, () =>
-      this.refreshRepositoryCore(repository)
-    )
+    const existing = this.inFlightRefreshes.get(repository.id)
+    if (existing !== undefined) {
+      existing.pending = true
+      return existing.promise
+    }
+
+    const entry = {
+      pending: false,
+      promise: Promise.resolve(),
+    }
+
+    const run = async () => {
+      try {
+        do {
+          entry.pending = false
+          const { lane } = resolveRepositoryStorageLane(
+            repository.path,
+            this.syncSettings
+          )
+          const endForegroundNetwork =
+            lane === 'network'
+              ? this.repositorySyncScheduler.beginForegroundNetworkWork()
+              : null
+          try {
+            await this.assistedCommits.readers.refresh(repository, () =>
+              this.refreshRepositoryCore(repository)
+            )
+          } finally {
+            endForegroundNetwork?.()
+          }
+        } while (entry.pending)
+      } finally {
+        if (this.inFlightRefreshes.get(repository.id) === entry) {
+          this.inFlightRefreshes.delete(repository.id)
+        }
+      }
+    }
+
+    entry.promise = run()
+    this.inFlightRefreshes.set(repository.id, entry)
+    return entry.promise
   }
 
   private async refreshRepositoryCore(repository: Repository): Promise<void> {
@@ -4585,115 +4690,202 @@ export class AppStore extends TypedBaseStore<IAppState> {
       return
     }
 
+    const record = this.repositorySyncMetadata.get(repository.path)
+    const { lane } = resolveRepositoryStorageLane(
+      repository.path,
+      this.syncSettings
+    )
+
     lookup.set(repository.id, {
       aheadBehind: status.branchAheadBehind || null,
       changedFilesCount: status.workingDirectory.files.length,
+      lastStatusAt: record.lastStatusAt,
+      lastFetchAt: record.lastFetchAt,
+      lastSyncError: record.lastError,
+      storageLane: lane,
     })
   }
+
   /**
-   * Refresh indicator in repository list for a specific repository
+   * Perform a single isolated background sync (status + remote fetch check)
+   * dispatched by the two-lane `RepositorySyncScheduler`.
    */
-  private refreshIndicatorForRepository = async (repository: Repository) => {
+  private syncRepositoryFromScheduler = async (
+    ctx: ISyncJobContext
+  ): Promise<void> => {
+    const { repository } = ctx
     if (isRepositoryGitPaused(repository.path)) {
       this.assistedCommits.readers.deferRefresh(repository)
       return
     }
+    if (await isRepositoryOverlappingAssistedCommit(repository.path)) {
+      return
+    }
+
     return withRepositoryGitOperation(repository.path, 'read', () =>
-      this.refreshIndicatorForRepositoryCore(repository)
+      this.syncRepositoryFromSchedulerCore(ctx)
     )
   }
 
-  private async refreshIndicatorForRepositoryCore(
-    repository: Repository
+  private async syncRepositoryFromSchedulerCore(
+    ctx: ISyncJobContext
   ): Promise<void> {
+    let { repository } = ctx
+    const { lane, laneConfig, forced, isSelected, lastFetchAt } = ctx
     const lookup = this.localRepositoryStateLookup
-
-    if (repository.missing) {
-      lookup.delete(repository.id)
-      return
-    }
 
     const exists = await pathExists(repository.path)
     if (!exists) {
-      lookup.delete(repository.id)
+      const record = this.repositorySyncMetadata.recordFailure(
+        repository.path,
+        'Folder unreachable'
+      )
+      const prev = lookup.get(repository.id)
+      lookup.set(repository.id, {
+        aheadBehind: prev?.aheadBehind ?? record.cachedAheadBehind,
+        changedFilesCount:
+          prev?.changedFilesCount ?? record.cachedChangedFilesCount ?? 0,
+        lastStatusAt: record.lastStatusAt,
+        lastFetchAt: record.lastFetchAt,
+        lastSyncError: record.lastError,
+        storageLane: lane,
+      })
+      this.emitUpdate()
       return
+    }
+
+    // Auto-recover repositories previously marked missing during a transient
+    // SMB/network drop once the share becomes reachable again.
+    if (repository.missing) {
+      repository = await this._updateRepositoryMissing(repository, false)
     }
 
     const gitStore = this.gitStoreCache.get(repository)
-    const status = await gitStore.loadStatus()
+    const untrackedFilesMode =
+      lane === 'network' && this.syncSettings.useNormalUntrackedOnNetwork
+        ? 'normal'
+        : 'all'
+
+    const status = await gitStore.loadStatus({
+      propagateErrors: true,
+      untrackedFilesMode,
+      allowOptionalLocks: false,
+      timeoutMs: laneConfig.statusTimeoutSeconds * 1000,
+    })
     if (status === null) {
-      lookup.delete(repository.id)
-      return
+      throw new Error('Git status returned empty')
     }
 
+    this.repositorySyncMetadata.recordStatusSuccess(
+      repository.path,
+      status.branchAheadBehind || null,
+      status.workingDirectory.files.length
+    )
     this.updateSidebarIndicator(repository, status)
     this.emitUpdate()
 
+    await gitStore.loadRemotes()
     if (
-      isRepositoryWithGitHubRepository(repository) &&
-      getAccountForRepository(this.accounts, repository) === null
+      gitStore.currentRemote === null &&
+      gitStore.defaultRemote === null &&
+      gitStore.upstreamRemote === null
     ) {
+      // Local-only repository with no configured remotes
+      this.repositorySyncMetadata.recordFetchSuccess(
+        repository.path,
+        status.branchAheadBehind || null
+      )
+      this.updateSidebarIndicator(repository, status)
+      this.emitUpdate()
       return
     }
 
-    const lastPush = await inferLastPushForRepository(
-      this.accounts,
-      gitStore,
-      repository
+    let shouldFetch = forced
+    if (!shouldFetch) {
+      // For GitHub repos with an assigned account, check `pushed_at` against
+      // our own local UTC `lastFetchAt` (avoiding SMB `.git/FETCH_HEAD` clock
+      // skew). If GitHub reports no push since last fetch (+ 60s skew guard),
+      // skip git fetch cleanly.
+      const hasGitHubAccount =
+        isRepositoryWithGitHubRepository(repository) &&
+        getAccountForRepository(this.accounts, repository) !== null
+
+      if (hasGitHubAccount) {
+        const lastPush = await inferLastPushForRepository(
+          this.accounts,
+          gitStore,
+          repository
+        )
+        if (
+          lastPush !== null &&
+          lastFetchAt !== null &&
+          lastFetchAt >= lastPush.getTime() + 60_000
+        ) {
+          shouldFetch = false
+        } else {
+          shouldFetch = true
+        }
+      } else {
+        // Non-GitHub / SSH / local bare / NAS remote: always check on schedule
+        shouldFetch = true
+      }
+    }
+
+    if (!shouldFetch) {
+      this.repositorySyncMetadata.recordFetchSuccess(
+        repository.path,
+        status.branchAheadBehind || null
+      )
+      this.updateSidebarIndicator(repository, status)
+      this.emitUpdate()
+      return
+    }
+
+    const useLsRemotePreCheck =
+      !forced &&
+      lane === 'network' &&
+      this.syncSettings.useLsRemotePreCheckOnNetwork
+
+    const aheadBehind = await this.fetchRepositoryForBackgroundUpdate(
+      repository,
+      laneConfig.fetchTimeoutSeconds * 1000,
+      useLsRemotePreCheck
     )
 
-    if (await this.shouldBackgroundFetch(repository, lastPush)) {
-      const aheadBehind = await this.fetchForRepositoryIndicator(repository)
+    this.repositorySyncMetadata.recordFetchSuccess(repository.path, aheadBehind)
 
-      const existing = lookup.get(repository.id)
-      lookup.set(repository.id, {
-        aheadBehind: aheadBehind,
-        // We don't need to update changedFilesCount here since it was already
-        // set when calling `updateSidebarIndicator()` with the status object.
-        changedFilesCount: existing?.changedFilesCount ?? 0,
-      })
-      this.emitUpdate()
+    const existing = lookup.get(repository.id)
+    const record = this.repositorySyncMetadata.get(repository.path)
+    lookup.set(repository.id, {
+      aheadBehind,
+      changedFilesCount:
+        existing?.changedFilesCount ?? status.workingDirectory.files.length,
+      lastStatusAt: record.lastStatusAt,
+      lastFetchAt: record.lastFetchAt,
+      lastSyncError: record.lastError,
+      storageLane: lane,
+    })
+    this.emitUpdate()
+
+    if (isSelected) {
+      await this._refreshRepository(repository)
     }
   }
 
-  private getRepositoriesForIndicatorRefresh = () => {
-    // The currently selected repository will get refreshed by both the
-    // BackgroundFetcher and the refreshRepository call from the
-    // focus event. No point in having the RepositoryIndicatorUpdater do
-    // it as well.
-    //
-    // Repository-list reloads can create a different object for the selected
-    // database row, so compare IDs rather than references. Cloning selections
-    // aren't local repositories and must not exclude an entry with the same ID.
-    //
-    // Note that this method should never leak the actual repositories
-    // instance since that's a mutable array. We should always return
-    // a copy.
-    const selectedRepositoryID =
-      this.selectedRepository instanceof Repository
-        ? this.selectedRepository.id
-        : null
-    return this.repositories.filter(x => x.id !== selectedRepositoryID)
-  }
-
-  /**
-   * A slimmed down version of performFetch which is only used when fetching
-   * the repository in order to compute the repository indicator status.
-   *
-   * As opposed to `performFetch` this method will not perform a full refresh
-   * of the repository after fetching, nor will it refresh issues, branch
-   * protection information etc. It's intention is to only do the bare minimum
-   * amount of work required to calculate an up-to-date ahead/behind status
-   * of the current branch to its upstream tracking branch.
-   */
-  private fetchForRepositoryIndicator(repo: Repository) {
+  private fetchRepositoryForBackgroundUpdate(
+    repo: Repository,
+    timeoutMs: number,
+    useLsRemotePreCheck: boolean
+  ) {
     return this.withRefreshedGitHubRepository(repo, async repo => {
       const isBackgroundTask = true
       const gitStore = this.gitStoreCache.get(repo)
 
       await this.withPushPullFetch(repo, () =>
-        gitStore.fetch(isBackgroundTask, progress =>
-          this.updatePushPullFetchProgress(repo, progress)
+        gitStore.fetch(
+          isBackgroundTask,
+          progress => this.updatePushPullFetchProgress(repo, progress),
+          { timeoutMs, useLsRemotePreCheck }
         )
       )
       this.updatePushPullFetchProgress(repo, null)
@@ -4710,12 +4902,90 @@ export class AppStore extends TypedBaseStore<IAppState> {
     setBoolean(repositoryIndicatorsEnabledKey, repositoryIndicatorsEnabled)
     this.repositoryIndicatorsEnabled = repositoryIndicatorsEnabled
     if (repositoryIndicatorsEnabled) {
-      this.repositoryIndicatorUpdater.start()
+      this.stopBackgroundFetching()
+      this.repositorySyncScheduler.start()
     } else {
-      this.repositoryIndicatorUpdater.stop()
+      this.repositorySyncScheduler.stop()
+      if (this.selectedRepository instanceof Repository) {
+        this.startBackgroundFetching(this.selectedRepository, true)
+      }
     }
 
     this.emitUpdate()
+  }
+
+  public _updateSyncSettings(settings: ISyncSettings) {
+    this.syncSettings = saveSyncSettings(settings)
+    this.refreshSidebarSyncMetadata()
+    this.repositorySyncScheduler.notifyChanged()
+    this.emitUpdate()
+  }
+
+  public _setRepositoryStorageOverride(
+    repository: Repository,
+    override: RepositoryStorageOverride
+  ) {
+    const key = normalizePathForMatching(repository.path)
+    const nextOverrides: Record<string, RepositoryStorageOverride> = {
+      ...this.syncSettings.repositoryOverrides,
+    }
+    if (override === 'auto') {
+      delete nextOverrides[key]
+    } else {
+      nextOverrides[key] = override
+    }
+    this._updateSyncSettings({
+      ...this.syncSettings,
+      repositoryOverrides: nextOverrides,
+    })
+  }
+
+  public _refreshAllRepositories() {
+    if (this.repositoryIndicatorsEnabled) {
+      this.repositorySyncScheduler.start()
+      this.repositorySyncScheduler.refreshAllNow()
+    }
+    if (this.selectedRepository instanceof Repository) {
+      void this._refreshRepository(this.selectedRepository)
+    }
+  }
+
+  public async _reclassifyAllRepositories(): Promise<void> {
+    clearOSDetectionCache()
+    await classifyPathsWithOS(this.repositories.map(r => r.path))
+    this.refreshSidebarSyncMetadata()
+    this.repositorySyncScheduler.notifyChanged()
+    this.emitUpdate()
+  }
+
+  private refreshSidebarSyncMetadata() {
+    const lookup = this.localRepositoryStateLookup
+    for (const repo of this.repositories) {
+      const record = this.repositorySyncMetadata.get(repo.path)
+      const { lane } = resolveRepositoryStorageLane(
+        repo.path,
+        this.syncSettings
+      )
+      const existing = lookup.get(repo.id)
+      if (
+        existing !== undefined ||
+        record.lastStatusAt !== null ||
+        record.lastFetchAt !== null ||
+        record.lastError !== null ||
+        record.cachedAheadBehind !== null ||
+        record.cachedChangedFilesCount !== null
+      ) {
+        lookup.set(repo.id, {
+          aheadBehind: existing?.aheadBehind ?? record.cachedAheadBehind,
+          changedFilesCount:
+            existing?.changedFilesCount ?? record.cachedChangedFilesCount ?? 0,
+          lastStatusAt: record.lastStatusAt,
+          lastFetchAt: record.lastFetchAt,
+          lastSyncError: record.lastError,
+          storageLane: lane,
+        })
+      }
+    }
   }
 
   public _setCommitSpellcheckEnabled(commitSpellcheckEnabled: boolean) {
@@ -5052,9 +5322,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       foldout.type === FoldoutType.Repository &&
       this.repositoryIndicatorsEnabled
     ) {
-      // N.B: RepositoryIndicatorUpdater.prototype.start is
-      // idempotent.
-      this.repositoryIndicatorUpdater.start()
+      this.repositorySyncScheduler.start()
     }
   }
 
@@ -5679,6 +5947,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
     for (const repository of repositories) {
       this.adoptRepository(repository)
     }
+    this.repositorySyncMetadata.pruneMissingPaths(repositories.map(r => r.path))
+    this.refreshSidebarSyncMetadata()
+    void classifyPathsWithOS(repositories.map(r => r.path)).then(() => {
+      this.refreshSidebarSyncMetadata()
+      this.repositorySyncScheduler.notifyChanged()
+      this.emitUpdate()
+    })
     this.requestExternalAuthorshipUpdate()
   }
 
@@ -7224,6 +7499,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
             progressCallback
           )
         }
+
+        this.repositorySyncMetadata.recordFetchSuccess(
+          repository.path,
+          gitStore.aheadBehind
+        )
 
         const refreshTitle = __DARWIN__
           ? 'Refreshing Repository'
@@ -9619,8 +9899,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
       this.emitUpdate()
     }
 
+    this.repositorySyncScheduler.setAppFocused(this.appIsFocused)
+
     if (this.appIsFocused) {
-      this.repositoryIndicatorUpdater.resume()
       if (this.selectedRepository instanceof Repository) {
         this.startPullRequestUpdater(this.selectedRepository)
         // if we're in the tutorial and we don't have an editor yet, check for one!
@@ -9629,7 +9910,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
         }
       }
     } else {
-      this.repositoryIndicatorUpdater.pause()
       this.stopPullRequestUpdater()
     }
   }

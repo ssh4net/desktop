@@ -996,7 +996,9 @@ export class API {
     name: string
   ): Promise<IAPIFullRepository | null> {
     try {
-      const response = await this.ghRequest('GET', `repos/${owner}/${name}`)
+      const response = await this.ghRequest('GET', `repos/${owner}/${name}`, {
+        signal: AbortSignal.timeout(10_000),
+      })
       if (response.status === HttpStatusCode.NotFound) {
         log.warn(`fetchRepository: '${owner}/${name}' returned a 404`)
         return null
@@ -1852,6 +1854,7 @@ export class API {
       body?: object
       customHeaders?: object
       reloadCache?: boolean
+      signal?: AbortSignal
     } = {},
     resolvedToken?: string
   ): Promise<Response> {
@@ -1867,7 +1870,8 @@ export class API {
       path,
       options.body,
       options.customHeaders,
-      options.reloadCache
+      options.reloadCache,
+      options.signal
     )
   }
 
@@ -1882,6 +1886,7 @@ export class API {
       body?: object
       customHeaders?: object
       reloadCache?: boolean
+      signal?: AbortSignal
     } = {}
   ): Promise<Response> {
     const token =
@@ -2078,7 +2083,9 @@ export class API {
   ): Promise<number | null> {
     const path = `repos/${owner}/${name}/git`
     try {
-      const response = await this.ghRequest('HEAD', path)
+      const response = await this.ghRequest('HEAD', path, {
+        signal: AbortSignal.timeout(10_000),
+      })
       const interval = response.headers.get('x-poll-interval')
       if (interval) {
         const parsed = parseInt(interval, 10)

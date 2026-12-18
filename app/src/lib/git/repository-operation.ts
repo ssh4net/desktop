@@ -61,6 +61,31 @@ const destructiveContexts =
   createRepositoryOperationContext<ReadonlyMap<string, object>>()
 const repositoryResourcePaths = new Map<string, ReadonlyArray<string>>()
 const canonicalPathAliases = new Map<string, string>()
+const realpathCache = new Map<
+  string,
+  { readonly path: string; readonly expiresAt: number }
+>()
+const RealpathCacheTtlMs = 5 * 60 * 1000
+
+async function cachedRealpath(path: string): Promise<string> {
+  const key = pathKey(path)
+  const now = Date.now()
+  const hit = realpathCache.get(key)
+  if (hit !== undefined && hit.expiresAt > now) {
+    return hit.path
+  }
+  try {
+    const resolved = await realpath(path)
+    realpathCache.set(key, {
+      path: resolved,
+      expiresAt: now + RealpathCacheTtlMs,
+    })
+    return resolved
+  } catch (error) {
+    realpathCache.delete(key)
+    throw error
+  }
+}
 const resourceProtections = new Set<ReadonlySet<string>>()
 const resourceProtectionOwners = new WeakMap<
   ReadonlySet<string>,
@@ -131,7 +156,7 @@ async function repositoryOperations(
   if (existing !== undefined) {
     return existing
   }
-  const canonical = await realpath(path).catch(error => {
+  const canonical = await cachedRealpath(path).catch(error => {
     if (isErrnoException(error) && error.code === 'ENOENT') {
       return resolve(path)
     }

@@ -12,6 +12,7 @@ import { createObservableRef } from '../lib/observable-ref'
 import { Tooltip } from '../lib/tooltip'
 import { enableAccessibleListToolTips } from '../../lib/feature-flag'
 import { TooltippedContent } from '../lib/tooltipped-content'
+import { formatRelative } from '../../lib/format-relative'
 
 interface IRepositoryListItemProps {
   readonly repository: Repositoryish
@@ -27,6 +28,11 @@ interface IRepositoryListItemProps {
 
   /** Number of uncommitted changes */
   readonly changedFilesCount: number
+
+  readonly lastStatusAt?: number | null
+  readonly lastFetchAt?: number | null
+  readonly lastSyncError?: string | null
+  readonly storageLane?: 'local' | 'network'
 }
 
 /** A repository item. */
@@ -90,14 +96,23 @@ export class RepositoryListItem extends React.Component<
     const gitHubRepo = repo instanceof Repository ? repo.gitHubRepository : null
     const alias = repo instanceof Repository ? repo.alias : null
     const realName = gitHubRepo ? gitHubRepo.fullName : repo.name
+    const lastChecked =
+      this.props.lastFetchAt ?? this.props.lastStatusAt ?? null
 
     return (
       <>
         <div>
           <strong>{realName}</strong>
           {alias && <> ({alias})</>}
+          {this.props.storageLane === 'network' && <> [Network]</>}
         </div>
         <div>{repo.path}</div>
+        {lastChecked !== null && (
+          <div>Last checked {formatRelative(lastChecked - Date.now())}</div>
+        )}
+        {this.props.lastSyncError && (
+          <div>Sync error: {this.props.lastSyncError}</div>
+        )}
       </>
     )
   }
@@ -109,7 +124,14 @@ export class RepositoryListItem extends React.Component<
     ) {
       return (
         nextProps.repository.id !== this.props.repository.id ||
-        nextProps.matches !== this.props.matches
+        nextProps.matches !== this.props.matches ||
+        nextProps.changedFilesCount !== this.props.changedFilesCount ||
+        nextProps.aheadBehind?.ahead !== this.props.aheadBehind?.ahead ||
+        nextProps.aheadBehind?.behind !== this.props.aheadBehind?.behind ||
+        nextProps.lastStatusAt !== this.props.lastStatusAt ||
+        nextProps.lastFetchAt !== this.props.lastFetchAt ||
+        nextProps.lastSyncError !== this.props.lastSyncError ||
+        nextProps.storageLane !== this.props.storageLane
       )
     } else {
       return true

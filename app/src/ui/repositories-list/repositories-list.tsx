@@ -176,6 +176,10 @@ export class RepositoriesList extends React.Component<
         matches={matches}
         aheadBehind={item.aheadBehind}
         changedFilesCount={item.changedFilesCount}
+        lastStatusAt={item.lastStatusAt}
+        lastFetchAt={item.lastFetchAt}
+        lastSyncError={item.lastSyncError}
+        storageLane={item.storageLane}
       />
     )
   }
@@ -452,12 +456,23 @@ export class RepositoriesList extends React.Component<
           : 'Add existing repository…',
         action: this.onAddExistingRepository,
       },
+      { type: 'separator' },
+      {
+        label: __DARWIN__
+          ? 'Refresh All Repositories'
+          : 'Refresh all repositories',
+        action: this.onRefreshAllRepositories,
+      },
     ]
 
     this.setState({ newRepositoryMenuExpanded: true })
     showContextualMenu(items).then(() => {
       this.setState({ newRepositoryMenuExpanded: false })
     })
+  }
+
+  private onRefreshAllRepositories = () => {
+    this.props.dispatcher.refreshAllRepositories()
   }
 
   private onCloneRepository = () => {

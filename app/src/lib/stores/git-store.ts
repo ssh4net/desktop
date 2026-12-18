@@ -35,6 +35,7 @@ import {
   GitResetMode,
   getRemotes,
   fetch as fetchRepo,
+  hasRemoteUpdates,
   fetchRefspec,
   getRecentBranches,
   getBranches,
@@ -1081,7 +1082,11 @@ export class GitStore extends BaseStore {
    */
   public async fetch(
     backgroundTask: boolean,
-    progressCallback?: (fetchProgress: IFetchProgress) => void
+    progressCallback?: (fetchProgress: IFetchProgress) => void,
+    options?: {
+      readonly timeoutMs?: number
+      readonly useLsRemotePreCheck?: boolean
+    }
   ): Promise<void> {
     // Use a map as a simple way of getting a unique set of remotes.
     // Note that maps iterate in insertion order so the order in which
@@ -1107,7 +1112,8 @@ export class GitStore extends BaseStore {
       await this.fetchRemotes(
         [...remotes.values()],
         backgroundTask,
-        progressCallback
+        progressCallback,
+        options
       )
     }
 
@@ -1146,7 +1152,11 @@ export class GitStore extends BaseStore {
   public async fetchRemotes(
     remotes: ReadonlyArray<IRemote>,
     backgroundTask: boolean,
-    progressCallback?: (fetchProgress: IFetchProgress) => void
+    progressCallback?: (fetchProgress: IFetchProgress) => void,
+    options?: {
+      readonly timeoutMs?: number
+      readonly useLsRemotePreCheck?: boolean
+    }
   ): Promise<void> {
     if (!remotes.length) {
       return
@@ -1158,14 +1168,19 @@ export class GitStore extends BaseStore {
       const remote = remotes[i]
       const startProgressValue = i * weight
 
-      await this.fetchRemote(remote, backgroundTask, progress => {
-        if (progress && progressCallback) {
-          progressCallback({
-            ...progress,
-            value: startProgressValue + progress.value * weight,
-          })
-        }
-      })
+      await this.fetchRemote(
+        remote,
+        backgroundTask,
+        progress => {
+          if (progress && progressCallback) {
+            progressCallback({
+              ...progress,
+              value: startProgressValue + progress.value * weight,
+            })
+          }
+        },
+        options
+      )
     }
   }
 
@@ -1181,16 +1196,37 @@ export class GitStore extends BaseStore {
   public async fetchRemote(
     remote: IRemote,
     backgroundTask: boolean,
-    progressCallback?: (fetchProgress: IFetchProgress) => void
+    progressCallback?: (fetchProgress: IFetchProgress) => void,
+    options?: {
+      readonly timeoutMs?: number
+      readonly useLsRemotePreCheck?: boolean
+    }
   ): Promise<void> {
     const repo = this.repository
+
+    if (backgroundTask && options?.useLsRemotePreCheck) {
+      const changed = await hasRemoteUpdates(repo, remote, options.timeoutMs)
+      if (!changed) {
+        log.debug(
+          `[GitStore] Skipping background fetch for '${repo.name}' (${remote.name}): remote refs unchanged`
+        )
+        return
+      }
+    }
+
     const retryAction: RetryAction = {
       type: RetryActionType.Fetch,
       repository: repo,
     }
     const fetchSucceeded = await this.performFailableOperation(
       async () => {
-        await fetchRepo(repo, remote, progressCallback, backgroundTask)
+        await fetchRepo(
+          repo,
+          remote,
+          progressCallback,
+          backgroundTask,
+          options?.timeoutMs
+        )
         return true
       },
       { backgroundTask, retryAction }
@@ -1231,7 +1267,10 @@ export class GitStore extends BaseStore {
   }
 
   public async loadStatus(options?: {
-    readonly propagateErrors: boolean
+    readonly propagateErrors?: boolean
+    readonly untrackedFilesMode?: 'all' | 'normal' | 'no'
+    readonly allowOptionalLocks?: boolean
+    readonly timeoutMs?: number
   }): Promise<IStatusResult | null> {
     return withRepositoryGitOperation(this.repository.path, 'read', () =>
       this.loadStatusCore(options)
@@ -1239,13 +1278,25 @@ export class GitStore extends BaseStore {
   }
 
   private async loadStatusCore(options?: {
-    readonly propagateErrors: boolean
+    readonly propagateErrors?: boolean
+    readonly untrackedFilesMode?: 'all' | 'normal' | 'no'
+    readonly allowOptionalLocks?: boolean
+    readonly timeoutMs?: number
   }): Promise<IStatusResult | null> {
     const strict =
       options?.propagateErrors === true || getRepositoryGitErrorPropagation()
+    const statusOpts = {
+      includeUntracked: true,
+      untrackedFilesMode: options?.untrackedFilesMode,
+      allowOptionalLocks: options?.allowOptionalLocks,
+      timeoutMs: options?.timeoutMs,
+      rejectOnError: strict,
+    }
     const status = strict
-      ? await getStatus(this.repository, true, true)
-      : await this.performFailableOperation(() => getStatus(this.repository))
+      ? await getStatus(this.repository, statusOpts)
+      : await this.performFailableOperation(() =>
+          getStatus(this.repository, statusOpts)
+        )
 
     if (!status) {
       if (strict) {

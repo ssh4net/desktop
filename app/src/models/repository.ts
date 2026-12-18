@@ -197,6 +197,14 @@ export interface ILocalRepositoryState {
    * The number of uncommitted changes currently in the repository.
    */
   readonly changedFilesCount: number
+  /** Timestamp (ms) of the last successful status check. */
+  readonly lastStatusAt?: number | null
+  /** Timestamp (ms) of the last successful remote check / fetch. */
+  readonly lastFetchAt?: number | null
+  /** Most recent transient sync error, or null if healthy. */
+  readonly lastSyncError?: string | null
+  /** Resolved storage lane (`local` or `network`). */
+  readonly storageLane?: 'local' | 'network'
 }
 
 /**

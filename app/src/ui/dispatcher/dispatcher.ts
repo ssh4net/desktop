@@ -1,4 +1,8 @@
 import { Disposable } from 'event-kit'
+import {
+  ISyncSettings,
+  RepositoryStorageOverride,
+} from '../../models/sync-settings'
 
 import {
   IAPIOrganization,
@@ -3165,6 +3169,25 @@ export class Dispatcher {
 
   public setRepositoryIndicatorsEnabled(repositoryIndicatorsEnabled: boolean) {
     this.appStore._setRepositoryIndicatorsEnabled(repositoryIndicatorsEnabled)
+  }
+
+  public updateSyncSettings(settings: ISyncSettings) {
+    this.appStore._updateSyncSettings(settings)
+  }
+
+  public setRepositoryStorageOverride(
+    repository: Repository,
+    override: RepositoryStorageOverride
+  ) {
+    this.appStore._setRepositoryStorageOverride(repository, override)
+  }
+
+  public refreshAllRepositories() {
+    this.appStore._refreshAllRepositories()
+  }
+
+  public reclassifyAllRepositories() {
+    return this.appStore._reclassifyAllRepositories()
   }
 
   public setCommitSpellcheckEnabled(commitSpellcheckEnabled: boolean) {

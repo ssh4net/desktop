@@ -62,6 +62,10 @@ export interface IRepositoryListItem extends IFilterListItem {
   readonly needsDisambiguation: boolean
   readonly aheadBehind: IAheadBehind | null
   readonly changedFilesCount: number
+  readonly lastStatusAt: number | null
+  readonly lastFetchAt: number | null
+  readonly lastSyncError: string | null
+  readonly storageLane: 'local' | 'network'
 }
 
 const recentRepositoriesThreshold = 7
@@ -219,6 +223,10 @@ const toSortedListItems = (
           ((allNames.get(title) ?? 0) > 1 && group.kind === 'recent'),
         aheadBehind: repoState?.aheadBehind ?? null,
         changedFilesCount: repoState?.changedFilesCount ?? 0,
+        lastStatusAt: repoState?.lastStatusAt ?? null,
+        lastFetchAt: repoState?.lastFetchAt ?? null,
+        lastSyncError: repoState?.lastSyncError ?? null,
+        storageLane: repoState?.storageLane ?? 'local',
       }
     })
     .sort(({ repository: x }, { repository: y }) =>

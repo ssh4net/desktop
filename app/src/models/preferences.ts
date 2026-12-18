@@ -6,6 +6,7 @@ export enum PreferencesTab {
   Appearance,
   Notifications,
   Prompts,
+  SyncAndStorage,
   Advanced,
   Accessibility,
 }
