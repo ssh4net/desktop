@@ -10,7 +10,6 @@ import { getVersion } from '../ui/lib/app-proxy'
 import { formatDate } from './format-date'
 import { offsetFromNow } from './offset-from'
 import { encodePathAsUrl } from './path'
-import { getUserAgent } from './http'
 
 // expects a release note entry to contain a header and then some text
 // example:
@@ -89,8 +88,11 @@ export function getReleaseSummary(
 }
 
 export async function getChangeLog(
-  limit?: number
+  _limit?: number
 ): Promise<ReadonlyArray<ReleaseMetadata> | null> {
+  // Disabled in GitHub Desktop Lite — do not query the official GitHub Desktop
+  // changelog endpoint at central.github.com.
+  /*
   try {
     const changelogURL = new URL(__CHANGELOG_URL__)
 
@@ -98,8 +100,8 @@ export async function getChangeLog(
       changelogURL.searchParams.set('env', __RELEASE_CHANNEL__)
     }
 
-    if (limit !== undefined) {
-      changelogURL.searchParams.set('limit', limit.toString())
+    if (_limit !== undefined) {
+      changelogURL.searchParams.set('limit', _limit.toString())
     }
 
     const response = await fetch(changelogURL.toString(), {
@@ -124,6 +126,8 @@ export async function getChangeLog(
     log.error('[ReleaseNotes] failed to fetch changelog', e)
     return null
   }
+  */
+  return null
 }
 
 export async function generateReleaseSummary(

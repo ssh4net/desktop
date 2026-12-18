@@ -3,7 +3,6 @@ const lastSuccessfulCheckKey = 'last-successful-update-check'
 import { Emitter, Disposable } from 'event-kit'
 
 import {
-  checkForUpdates,
   isRunningUnderARM64Translation,
   onAutoUpdaterCheckingForUpdate,
   onAutoUpdaterError,
@@ -19,11 +18,7 @@ import { parseError } from '../../lib/squirrel-error-parser'
 import { ReleaseSummary } from '../../models/release-notes'
 import { generateReleaseSummary } from '../../lib/release-notes'
 import { setNumber, getNumber } from '../../lib/local-storage'
-import { enableUpdateFromEmulatedX64ToARM64 } from '../../lib/feature-flag'
-import { offsetFromNow } from '../../lib/offset-from'
-import { gte, SemVer } from 'semver'
 import { getVersion } from './app-proxy'
-import { getUserAgent } from '../../lib/http'
 
 /** The last version a showcase was seen. */
 export const lastShowCaseVersionSeen = 'version-of-last-showcase'
@@ -197,69 +192,40 @@ class UpdateStore {
    *                       effectively disable the staggered releases system and
    *                       attempt to retrieve the latest available deployment.
    */
-  public async checkForUpdates(inBackground: boolean, skipGuidCheck: boolean) {
-    // An update has been downloaded and the app is waiting to be restarted.
-    // Checking for updates again may result in the running app being nuked
-    // when it finds a subsequent update on Windows, or the "Quit and Update"
-    // button to crash the app if in the subsequent check, there is no update
-    // available anymore due to a disabled update.
+  public async checkForUpdates(
+    _inBackground: boolean,
+    _skipGuidCheck: boolean
+  ) {
+    // Disabled in GitHub Desktop Lite — never check the official upstream
+    // GitHub Desktop update channel (central.github.com).
+    /*
     if (this.status === UpdateStatus.UpdateReady) {
       this.updatePriorityUpdateStatus()
       return
     }
 
-    const updatesUrl = await this.getUpdatesUrl(skipGuidCheck)
+    const updatesUrl = await this.getUpdatesUrl(_skipGuidCheck)
 
     if (updatesUrl === null) {
       return
     }
 
-    this.userInitiatedUpdate = !inBackground
+    this.userInitiatedUpdate = !_inBackground
 
     const error = await checkForUpdates(updatesUrl)
 
     if (error !== undefined) {
       this.emitError(error)
     }
+    */
+    return
   }
 
+  /*
   private async getUpdatesUrl(skipGuidCheck: boolean) {
-    let url = null
-
-    try {
-      url = new URL(__UPDATES_URL__)
-    } catch (e) {
-      log.error('Error parsing updates url', e)
-      return __UPDATES_URL__
-    }
-
-    if (skipGuidCheck) {
-      // This will effectively disable the staggered releases system and attempt
-      // to retrieve the latest available deployment.
-      url.searchParams.set('skipGuidCheck', '1')
-    }
-
-    // If the app is running under arm64 to x64 translation, we need to tweak the
-    // update URL here to point at the arm64 binary.
-    if (
-      enableUpdateFromEmulatedX64ToARM64() &&
-      (await isRunningUnderARM64Translation()) === true
-    ) {
-      url.pathname = url.pathname.replace(
-        /\/desktop\/desktop\/(x64\/)?latest/,
-        '/desktop/desktop/arm64/latest'
-      )
-
-      // If we want the app to force an auto-update from x64 to arm64 right
-      // after being installed, we need to spoof a really old version to trick
-      // both Central and Squirrel into thinking we need the update.
-      if (this.supportsImmediateUpdateFromEmulatedX64ToARM64()) {
-        url.searchParams.set('version', '0.0.64')
-      }
-    }
-
-    return url.toString()
+    ...
   }
+  */
 
   /** Quit and install the update. */
   public quitAndInstallUpdate() {
@@ -271,67 +237,28 @@ class UpdateStore {
   }
 
   private async updatePriorityUpdateStatus() {
+    // Disabled in GitHub Desktop Lite — do not ping central.github.com.
+    /*
     try {
       const response = await fetch(await this.getUpdatesUrl(false), {
         method: 'HEAD',
         headers: { 'user-agent': getUserAgent() },
       })
-
-      const prioritizeUpdate =
-        response.headers.get('x-prioritize-update') === 'true'
-
-      const prioritizeUpdateInfoUrl =
-        response.headers.get('x-prioritize-update-info-url') ?? undefined
-
-      if (
-        this._prioritizeUpdate !== prioritizeUpdate ||
-        this._prioritizeUpdateInfoUrl !== prioritizeUpdateInfoUrl
-      ) {
-        this._prioritizeUpdate = prioritizeUpdate
-        this._prioritizeUpdateInfoUrl = prioritizeUpdateInfoUrl
-        this.emitDidChange()
-      }
+      ...
     } catch (e) {
       log.error('Error updating priority update status', e)
     }
+    */
+    return
   }
 
   /**
    * Method to determine if we should show an update showcase call to action.
-   *
-   * @returns true if there is a pretext on the latest releases and that release
-   * was published in the last 15 days.
    */
   public async isUpdateShowcase() {
-    if (
-      (__RELEASE_CHANNEL__ === 'development' ||
-        __RELEASE_CHANNEL__ === 'test') &&
-      this.newReleases === null &&
-      this.status === UpdateStatus.UpdateNotChecked
-    ) {
-      // On prod or with test manual check for updates, we are doing this during
-      // the automatic check for updates
-      this.newReleases = await generateReleaseSummary()
-    }
-
-    if (this.newReleases === null || this.newReleases.length === 0) {
-      return false
-    }
-
-    const lastShowCaseVersion = localStorage.getItem(lastShowCaseVersionSeen)
-    if (lastShowCaseVersion !== null) {
-      const lastShowCaseSemVersion = new SemVer(lastShowCaseVersion)
-      const latestRelease = new SemVer(this.newReleases[0].latestVersion)
-      if (gte(lastShowCaseSemVersion, latestRelease)) {
-        return false
-      }
-    }
-
-    return this.newReleases
-      .filter(
-        r => new Date(r.datePublished).getTime() > offsetFromNow(-15, 'days')
-      )
-      .some(r => r.pretext.length > 0)
+    // Disabled in GitHub Desktop Lite — do not fetch upstream release notes
+    // from central.github.com.
+    return false
   }
 
   /** This method has only been added for ease of testing the update banner in
