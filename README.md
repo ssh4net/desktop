@@ -1,8 +1,6 @@
-# [GitHub Desktop](https://desktop.github.com)
+# GitHub Desktop Lite
 
-[GitHub Desktop](https://desktop.github.com/) is an open-source [Electron](https://www.electronjs.org/)-based
-GitHub app. It is written in [TypeScript](https://www.typescriptlang.org) and
-uses [React](https://reactjs.org/).
+**GitHub Desktop Lite** is a lightweight, de-bloated fork of [GitHub Desktop](https://desktop.github.com/) powered by [Tauri 2](https://v2.tauri.app/) and Rust. It preserves GitHub Desktop's TypeScript/React business logic and UI while removing the bundled Chromium browser, Node.js runtime, bundled Git binary, and all telemetry.
 
 <picture>
   <source
@@ -16,95 +14,57 @@ uses [React](https://reactjs.org/).
   />
 </picture>
 
-## Where can I get it?
+## Main Differences from Official Upstream GitHub Desktop
 
-Download the official installer for your operating system:
+- **No Electron / Chromium bloat:** Uses Tauri 2 with the operating system's native WebView (WebView2 on Windows, WebKitGTK on Linux, WKWebView on macOS) and a native Rust syscall bridge instead of bundling Chromium and Node.js. Release builds are ~12 MB standalone on Windows (~5 MiB `.deb` on Linux) compared to ~300+ MB upstream.
+- **Uses your system `git`:** Does not bundle an extra copy of Git (`dugite` runtime binary). Executes your installed system `git` directly (configurable via `GITHUB_DESKTOP_GIT`) and works directly with your system credential helper (e.g., Git Credential Manager), SSH keys, and repository hooks.
+- **Zero telemetry & tracking:** All usage telemetry, `cafe.github.com` metric submissions, startup/opt-in pings, non-fatal exception telemetry, installation GUID rollout checks, and telemetry UI options have been completely removed.
+- **Safe side-by-side & portable operation:** Uses its own product identity (`GitHub Desktop Lite`), application data folder (`%APPDATA%\GitHub Desktop Lite` / `~/.local/share/com.github.GitHubDesktopLite`), isolated OS keyring namespace (`GitHub Desktop Lite - <service>`), and isolated OAuth callback protocol (`x-github-desktop-dev-auth://`) so it can coexist safely alongside an official GitHub Desktop installation. Also supports portable mode via `--portable`, an adjacent `portable-data/` folder, or `GITHUB_DESKTOP_LITE_DATA_DIR`.
+- **Native cross-platform packaging:** First-class support for Windows, Linux, and macOS from a single codebase.
 
- - [macOS](https://central.github.com/deployments/desktop/desktop/latest/darwin)
- - [macOS (Apple silicon)](https://central.github.com/deployments/desktop/desktop/latest/darwin-arm64)
- - [Windows](https://central.github.com/deployments/desktop/desktop/latest/win32)
- - [Windows machine-wide install](https://central.github.com/deployments/desktop/desktop/latest/win32?format=msi)
+## Runtime Requirements
 
-Linux is not officially supported; however, you can find installers created for Linux from a fork of GitHub Desktop in the [Community Releases](https://github.com/desktop/desktop#community-releases) section.
+- **System Git:** `git` installed and available on `PATH` (or pointed to via `GITHUB_DESKTOP_GIT`).
+- **OS WebView:**
+  - **Windows:** Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11).
+  - **Linux:** `webkit2gtk-4.1` and GTK 3.
+  - **macOS:** Built-in system WKWebView.
+- No Node.js or Electron runtime is required to run the built application.
 
-### Beta Channel
+## Building from Source
 
-Want to test out new features and get fixes before everyone else? Install the
-beta channel to get access to early builds of Desktop:
+### 1. Build the Web Assets (once per frontend change)
 
- - [macOS](https://central.github.com/deployments/desktop/desktop/latest/darwin?env=beta)
- - [macOS (Apple silicon)](https://central.github.com/deployments/desktop/desktop/latest/darwin-arm64?env=beta)
- - [Windows](https://central.github.com/deployments/desktop/desktop/latest/win32?env=beta)
- - [Windows (ARM64)](https://central.github.com/deployments/desktop/desktop/latest/win32-arm64?env=beta)
+Requires Node.js and npm for bundling the TypeScript/React renderer:
 
-The release notes for the latest beta versions are available [here](https://desktop.github.com/release-notes/?env=beta).
+```shell
+npm ci --ignore-scripts
+npm run compile:tauri:prod
+```
 
-### Past Releases
-You can find past releases at https://desktop.githubusercontent.com. After installation of a past version, the auto update functionality will attempt to download the latest version. 
+### 2. Build the Native Application (Rust / Tauri)
 
-### Community Releases
+Requires the [Rust toolchain](https://rustup.rs/):
 
-There are several community-supported package managers that can be used to
-install GitHub Desktop:
-- Windows users can install using [winget](https://docs.microsoft.com/windows/package-manager/winget/) or [Chocolatey](https://chocolatey.org/):
+```shell
+# Standalone binary (no installer required)
+cargo build --release --manifest-path src-tauri/Cargo.toml
 
-  ```shell
-  winget install github-desktop
-  ```
+# Or build platform installers (.msi / .exe / .deb / .dmg)
+npx tauri build
+```
 
-  ```shell
-  choco install github-desktop
-  ```
-- macOS users can install using the [Homebrew](https://brew.sh/) package manager:
+On Windows, the standalone release executable is written to:
 
-  ```shell
-  brew install --cask github
-  ```
+```powershell
+src-tauri\target\release\github-desktop-lite.exe
+```
 
-Installers for various Linux distributions can be found on the
-[`shiftkey/desktop`](https://github.com/shiftkey/desktop) fork.
+You can copy it anywhere (e.g., `C:\Program Files\GitHub Desktop Lite\` or a user folder) and run it directly. Pass `--portable` (or create a `portable-data` folder next to the executable) to keep all settings, IndexedDB state, WebView data, and credentials local to that folder.
 
-## Is GitHub Desktop right for me? What are the primary areas of focus?
+## Upstream Documentation & Contributing
 
-[This document](https://github.com/desktop/desktop/blob/development/docs/process/what-is-desktop.md) describes the focus of GitHub Desktop and who the product is most useful for.
-
-## I have a problem with GitHub Desktop
-
-Note: The [GitHub Desktop Code of Conduct](https://github.com/desktop/desktop/blob/development/CODE_OF_CONDUCT.md) applies in all interactions relating to the GitHub Desktop project.
-
-First, please search the [open issues](https://github.com/desktop/desktop/issues?q=is%3Aopen)
-and [closed issues](https://github.com/desktop/desktop/issues?q=is%3Aclosed)
-to see if your issue hasn't already been reported (it may also be fixed).
-
-There is also a list of [known issues](https://github.com/desktop/desktop/blob/development/docs/known-issues.md)
-that are being tracked against Desktop, and some of these issues have workarounds.
-
-If you can't find an issue that matches what you're seeing, open a [new issue](https://github.com/desktop/desktop/issues/new/choose),
-choose the right template and provide us with enough information to investigate
-further.
-
-## The issue I reported isn't fixed yet. What can I do?
-
-If nobody has responded to your issue in a few days, you're welcome to respond to it with a friendly ping in the issue. Please do not respond more than a second time if nobody has responded. The GitHub Desktop maintainers are constrained in time and resources, and diagnosing individual configurations can be difficult and time consuming. While we'll try to at least get you pointed in the right direction, we can't guarantee we'll be able to dig too deeply into any one person's issue.
-
-## How can I contribute to GitHub Desktop?
-
-The [CONTRIBUTING.md](./.github/CONTRIBUTING.md) document will help you get setup and
-familiar with the source. The [documentation](docs/) folder also contains more
-resources relevant to the project.
-
-If you're looking for something to work on, check out the [help wanted](https://github.com/desktop/desktop/issues?q=is%3Aissue+is%3Aopen+label%3A%22help%20wanted%22) label.
-
-## Building Desktop
-
-To setup your development environment for building Desktop, check out: [`setup.md`](./docs/contributing/setup.md).
-
-## More Resources
-
-See [desktop.github.com](https://desktop.github.com) for more product-oriented
-information about GitHub Desktop.
-
-See our [getting started documentation](https://docs.github.com/en/desktop/overview/getting-started-with-github-desktop) for more information on how to set up, authenticate, and configure GitHub Desktop.
+GitHub Desktop Lite builds on top of the upstream [`desktop/desktop`](https://github.com/desktop/desktop) codebase. See [HANDOFF.md](./HANDOFF.md) and [docs/technical/removing-chromium.md](./docs/technical/removing-chromium.md) for architecture details on the Tauri + Rust migration.
 
 ## License
 
@@ -117,5 +77,5 @@ Invertocat designs that include "logo" in the file title in the following
 folder: [logos](app/static/logos).
 
 GitHub® and its stylized versions and the Invertocat mark are GitHub's
-Trademarks or registered Trademarks. When using GitHub's logos, be sure to
+Trademarks or registered Trademarks. When using GitHub's logos, please be sure to
 follow the GitHub [logo guidelines](https://github.com/logos).
