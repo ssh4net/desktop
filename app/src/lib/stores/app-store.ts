@@ -521,6 +521,7 @@ const LastSelectedRepositoryIDKey = 'last-selected-repository-id'
 const MaxPullRequestLookups = 10
 
 const RecentRepositoriesKey = 'recently-selected-repositories'
+const FavoriteRepositoriesKey = 'favorite-repositories'
 /**
  *  maximum number of repositories shown in the "Recent" repositories group
  *  in the repository switcher dropdown
@@ -671,6 +672,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private accounts: ReadonlyArray<Account> = new Array<Account>()
   private repositories: ReadonlyArray<Repository> = new Array<Repository>()
   private recentRepositories: ReadonlyArray<number> = new Array<number>()
+  private favoriteRepositories: ReadonlyArray<number> = getNumberArray(
+    FavoriteRepositoriesKey
+  )
 
   private selectedRepository: Repository | CloningRepository | null = null
 
@@ -1452,6 +1456,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       commitIdentitySettings: this.accountsStore.getCommitIdentitySettings(),
       repositories,
       recentRepositories: this.recentRepositories,
+      favoriteRepositories: this.favoriteRepositories,
       localRepositoryStateLookup: this.localRepositoryStateLookup,
       syncSettings: this.syncSettings,
       windowState: this.windowState,
@@ -2432,6 +2437,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       : null
 
     this.updateRecentRepositories(previousRepositoryId, repository.id)
+    this.updateMenuItemLabels(this.repositoryStateCache.get(repository))
 
     // if repository might be marked missing, try checking if it has been restored
     const refreshedRepository = await this.recoverMissingRepository(repository)
@@ -3213,11 +3219,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
       askForConfirmationOnForcePush,
     } = this
 
+    const isCurrentRepositoryFavorite =
+      selectedRepository instanceof Repository &&
+      this.favoriteRepositories.includes(selectedRepository.id)
+
     const labels: MenuLabelsEvent = {
       selectedShell: useCustomShell ? null : selectedShell,
       selectedExternalEditor: useCustomEditor ? null : selectedExternalEditor,
       askForConfirmationOnRepositoryRemoval,
       askForConfirmationOnForcePush,
+      isCurrentRepositoryFavorite,
     }
 
     if (state === null) {
@@ -4914,6 +4925,26 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.emitUpdate()
   }
 
+  public _toggleFavoriteRepository(repository: Repository) {
+    const isFav = this.favoriteRepositories.includes(repository.id)
+    const next = isFav
+      ? this.favoriteRepositories.filter(id => id !== repository.id)
+      : [...this.favoriteRepositories, repository.id]
+
+    this.favoriteRepositories = next
+    setNumberArray(FavoriteRepositoriesKey, next)
+
+    if (
+      this.selectedRepository instanceof Repository &&
+      this.selectedRepository.id === repository.id
+    ) {
+      const state = this.repositoryStateCache.get(repository)
+      this.updateMenuItemLabels(state)
+    }
+
+    this.emitUpdate()
+  }
+
   public _updateSyncSettings(settings: ISyncSettings) {
     this.syncSettings = saveSyncSettings(settings)
     this.refreshSidebarSyncMetadata()
@@ -5946,6 +5977,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.repositories = repositories
     for (const repository of repositories) {
       this.adoptRepository(repository)
+    }
+    const validIds = new Set(repositories.map(r => r.id))
+    const prunedFavorites = this.favoriteRepositories.filter(id =>
+      validIds.has(id)
+    )
+    if (prunedFavorites.length !== this.favoriteRepositories.length) {
+      this.favoriteRepositories = prunedFavorites
+      setNumberArray(FavoriteRepositoriesKey, prunedFavorites)
     }
     this.repositorySyncMetadata.pruneMissingPaths(repositories.map(r => r.path))
     this.refreshSidebarSyncMetadata()

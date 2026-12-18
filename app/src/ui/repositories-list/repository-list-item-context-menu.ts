@@ -30,6 +30,8 @@ interface IRepositoryListItemContextMenuConfig {
   onShowWorktrees?: (repository: Repository) => void
   onChangeRepositoryAccount: (repository: Repository, login: string) => void
   onShowRepositorySettings: (repository: Repository) => void
+  isFavorite?: boolean
+  onToggleFavoriteRepository?: (repository: Repository) => void
 }
 
 export const generateRepositoryListContextMenu = (
@@ -47,6 +49,7 @@ export const generateRepositoryListContextMenu = (
     : DefaultShellLabel
 
   const items: ReadonlyArray<IMenuItem> = [
+    ...buildFavoriteMenuItems(config),
     ...buildAliasMenuItems(config),
     ...buildWorktreeMenuItems(config),
     ...buildAccountMenuItems(config),
@@ -88,6 +91,34 @@ export const generateRepositoryListContextMenu = (
   ]
 
   return items
+}
+
+const buildFavoriteMenuItems = (
+  config: IRepositoryListItemContextMenuConfig
+): ReadonlyArray<IMenuItem> => {
+  const { repository, isFavorite, onToggleFavoriteRepository } = config
+  if (
+    !(repository instanceof Repository) ||
+    onToggleFavoriteRepository === undefined
+  ) {
+    return []
+  }
+
+  const label = isFavorite
+    ? __DARWIN__
+      ? 'Remove from Favorites'
+      : 'Remove from favorites'
+    : __DARWIN__
+    ? 'Add to Favorites'
+    : 'Add to favorites'
+
+  return [
+    {
+      label,
+      action: () => onToggleFavoriteRepository(repository),
+    },
+    { type: 'separator' },
+  ]
 }
 
 const buildAliasMenuItems = (

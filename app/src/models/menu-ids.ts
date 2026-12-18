@@ -30,6 +30,7 @@ export type MenuIDs =
   | 'open-in-copilot-app'
   | 'open-with-external-editor'
   | 'remove-repository'
+  | 'toggle-favorite-repository'
   | 'new-repository'
   | 'add-local-repository'
   | 'clone-repository'

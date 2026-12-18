@@ -33,6 +33,7 @@ interface IRepositoryListItemProps {
   readonly lastFetchAt?: number | null
   readonly lastSyncError?: string | null
   readonly storageLane?: 'local' | 'network'
+  readonly isFavorite?: boolean
 }
 
 /** A repository item. */
@@ -86,6 +87,7 @@ export class RepositoryListItem extends React.Component<
           renderRepoIndicators({
             aheadBehind: this.props.aheadBehind,
             hasChanges: hasChanges,
+            isFavorite: this.props.isFavorite === true,
           })}
       </div>
     )
@@ -131,7 +133,8 @@ export class RepositoryListItem extends React.Component<
         nextProps.lastStatusAt !== this.props.lastStatusAt ||
         nextProps.lastFetchAt !== this.props.lastFetchAt ||
         nextProps.lastSyncError !== this.props.lastSyncError ||
-        nextProps.storageLane !== this.props.storageLane
+        nextProps.storageLane !== this.props.storageLane ||
+        nextProps.isFavorite !== this.props.isFavorite
       )
     } else {
       return true
@@ -142,9 +145,16 @@ export class RepositoryListItem extends React.Component<
 const renderRepoIndicators: React.FunctionComponent<{
   aheadBehind: IAheadBehind | null
   hasChanges: boolean
+  isFavorite: boolean
 }> = props => {
   return (
     <div className="repo-indicators">
+      {props.isFavorite && (
+        <Octicon
+          className="favorite-indicator-icon"
+          symbol={octicons.starFill}
+        />
+      )}
       {props.aheadBehind && renderAheadBehindIndicator(props.aheadBehind)}
       {props.hasChanges && renderChangesIndicator()}
     </div>

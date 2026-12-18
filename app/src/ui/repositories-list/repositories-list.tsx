@@ -34,6 +34,7 @@ interface IRepositoriesListProps {
   readonly selectedRepository: Repositoryish | null
   readonly repositories: ReadonlyArray<Repositoryish>
   readonly recentRepositories: ReadonlyArray<number>
+  readonly favoriteRepositories: ReadonlyArray<number>
 
   /** A cache of the latest repository state values, keyed by the repository id */
   readonly localRepositoryStateLookup: ReadonlyMap<
@@ -134,7 +135,8 @@ export class RepositoriesList extends React.Component<
       repositories: ReadonlyArray<Repositoryish> | null,
       localRepositoryStateLookup: ReadonlyMap<number, ILocalRepositoryState>,
       recentRepositories: ReadonlyArray<number>,
-      accounts: ReadonlyArray<Account>
+      accounts: ReadonlyArray<Account>,
+      favoriteRepositories: ReadonlyArray<number>
     ) =>
       repositories === null
         ? []
@@ -142,7 +144,8 @@ export class RepositoriesList extends React.Component<
             repositories,
             localRepositoryStateLookup,
             recentRepositories,
-            accounts
+            accounts,
+            favoriteRepositories
           )
   )
 
@@ -180,6 +183,7 @@ export class RepositoriesList extends React.Component<
         lastFetchAt={item.lastFetchAt}
         lastSyncError={item.lastSyncError}
         storageLane={item.storageLane}
+        isFavorite={item.isFavorite}
       />
     )
   }
@@ -260,7 +264,9 @@ export class RepositoriesList extends React.Component<
   private getGroupLabel(group: RepositoryListGroup) {
     const { kind } = group
     const qualifier =
-      kind === 'recent' || group.accountLogin === undefined
+      kind === 'favorites' ||
+      kind === 'recent' ||
+      group.accountLogin === undefined
         ? ''
         : ` \u2014 ${
             group.accountLogin === null
@@ -273,6 +279,8 @@ export class RepositoriesList extends React.Component<
       return 'Other' + qualifier
     } else if (kind === 'dotcom') {
       return group.owner.login + qualifier
+    } else if (kind === 'favorites') {
+      return 'Favorites'
     } else if (kind === 'recent') {
       return 'Recent'
     } else {
@@ -330,9 +338,15 @@ export class RepositoriesList extends React.Component<
       onShowWorktrees: this.onShowWorktrees,
       repository: item.repository,
       shellLabel: this.props.shellLabel,
+      isFavorite: item.isFavorite,
+      onToggleFavoriteRepository: this.onToggleFavoriteRepository,
     })
 
     showContextualMenu(items)
+  }
+
+  private onToggleFavoriteRepository = (repository: Repository) => {
+    this.props.dispatcher.toggleFavoriteRepository(repository)
   }
 
   private getItemAriaLabel = (item: IRepositoryListItem) => item.repository.name
@@ -350,7 +364,8 @@ export class RepositoriesList extends React.Component<
       this.props.repositories,
       this.props.localRepositoryStateLookup,
       this.props.recentRepositories,
-      this.props.accounts
+      this.props.accounts,
+      this.props.favoriteRepositories
     )
 
     // So there's two types of selection at play here. There's the repository
@@ -380,6 +395,7 @@ export class RepositoriesList extends React.Component<
             repositories: this.props.repositories,
             filterText: this.props.filterText,
             accounts: this.props.accounts,
+            favoriteRepositories: this.props.favoriteRepositories,
           }}
           onItemContextMenu={this.onItemContextMenu}
           getGroupAriaLabel={this.getGroupAriaLabelGetter(groups)}

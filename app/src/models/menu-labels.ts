@@ -67,4 +67,7 @@ export type MenuLabelsEvent = {
    * says "Show changes filter" or "Hide changes filter".
    */
   readonly isChangesFilterVisible?: boolean
+
+  /** Whether the currently selected repository is in the user's Favorites. */
+  readonly isCurrentRepositoryFavorite?: boolean
 }

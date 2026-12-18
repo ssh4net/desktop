@@ -50,6 +50,7 @@ export function buildDefaultMenuTemplate({
   isStashedChangesVisible = false,
   askForConfirmationWhenStashingAllChanges = true,
   isChangesFilterVisible = true,
+  isCurrentRepositoryFavorite = false,
 }: MenuLabelsEvent): Electron.MenuItemConstructorOptions[] {
   contributionTargetDefaultBranch = truncateWithEllipsis(
     contributionTargetDefaultBranch,
@@ -330,6 +331,17 @@ export function buildDefaultMenuTemplate({
         label: __DARWIN__ ? 'Fetch' : '&Fetch',
         accelerator: 'CmdOrCtrl+Shift+T',
         click: emit('fetch'),
+      },
+      {
+        id: 'toggle-favorite-repository',
+        label: isCurrentRepositoryFavorite
+          ? __DARWIN__
+            ? 'Remove from Favorites'
+            : 'Remove from fa&vorites'
+          : __DARWIN__
+          ? 'Add to Favorites'
+          : 'Add to fa&vorites',
+        click: emit('toggle-favorite-repository'),
       },
       {
         label: removeRepoLabel,

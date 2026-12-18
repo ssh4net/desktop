@@ -171,6 +171,14 @@
     justify-content: flex-end;
     align-items: center;
     margin-right: var(--spacing-half);
+
+    .favorite-indicator-icon {
+      width: 12px;
+      height: 12px;
+      color: var(--text-secondary-color);
+      margin-left: var(--spacing-half);
+      flex-shrink: 0;
+    }
   }
 
   .change-indicator-wrapper {

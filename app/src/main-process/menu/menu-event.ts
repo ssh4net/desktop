@@ -11,6 +11,7 @@ export type MenuEvent =
   | 'show-worktrees'
   | 'create-worktree'
   | 'remove-repository'
+  | 'toggle-favorite-repository'
   | 'create-repository'
   | 'rename-branch'
   | 'delete-branch'

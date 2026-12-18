@@ -18,6 +18,9 @@ import { IAccountIdentity } from '../../models/account'
 
 export type RepositoryListGroup =
   | {
+      kind: 'favorites'
+    }
+  | {
       kind: 'recent'
     }
   | ({
@@ -32,14 +35,16 @@ export type RepositoryListGroup =
 const getBaseGroupKey = (group: RepositoryListGroup) => {
   const { kind } = group
   switch (kind) {
+    case 'favorites':
+      return `0:favorites`
     case 'recent':
-      return `0:recent`
+      return `1:recent`
     case 'dotcom':
-      return `1:dotcom:${group.owner.login}`
+      return `2:dotcom:${group.owner.login}`
     case 'enterprise':
-      return `2:enterprise:${group.host}`
+      return `3:enterprise:${group.host}`
     case 'other':
-      return `3:other`
+      return `4:other`
     default:
       assertNever(group, `Unknown repository group kind ${kind}`)
   }
@@ -48,7 +53,9 @@ const getBaseGroupKey = (group: RepositoryListGroup) => {
 /** Returns a unique grouping key, comparing account logins case-insensitively. */
 export const getGroupKey = (group: RepositoryListGroup) => {
   const key = getBaseGroupKey(group)
-  return group.kind === 'recent' || group.accountLogin === undefined
+  return group.kind === 'favorites' ||
+    group.kind === 'recent' ||
+    group.accountLogin === undefined
     ? key
     : `${key}:${JSON.stringify(group.accountLogin?.toLowerCase() ?? null)}`
 }
@@ -66,6 +73,7 @@ export interface IRepositoryListItem extends IFilterListItem {
   readonly lastFetchAt: number | null
   readonly lastSyncError: string | null
   readonly storageLane: 'local' | 'network'
+  readonly isFavorite: boolean
 }
 
 const recentRepositoriesThreshold = 7
@@ -131,8 +139,10 @@ export function groupRepositories(
   repositories: ReadonlyArray<Repositoryish>,
   localRepositoryStateLookup: ReadonlyMap<number, ILocalRepositoryState>,
   recentRepositories: ReadonlyArray<number>,
-  accounts: ReadonlyArray<IAccountIdentity> = []
+  accounts: ReadonlyArray<IAccountIdentity> = [],
+  favoriteRepositories: ReadonlyArray<number> = []
 ): ReadonlyArray<IFilterListGroup<IRepositoryListItem, RepositoryListGroup>> {
+  const favoriteSet = new Set(favoriteRepositories)
   const includeRecentGroup = repositories.length > recentRepositoriesThreshold
   const recentSet = includeRecentGroup ? new Set(recentRepositories) : undefined
   const groups = new Map<string, RepoGroupItem>()
@@ -150,7 +160,10 @@ export function groupRepositories(
   }
 
   for (const repo of repositories) {
-    if (recentSet?.has(repo.id) && repo instanceof Repository) {
+    const isFav = repo instanceof Repository && favoriteSet.has(repo.id)
+    if (isFav) {
+      addToGroup({ kind: 'favorites' }, repo)
+    } else if (recentSet?.has(repo.id) && repo instanceof Repository) {
       addToGroup({ kind: 'recent' }, repo)
     }
 
@@ -169,7 +182,8 @@ export function groupRepositories(
         group,
         repos,
         localRepositoryStateLookup,
-        groups
+        groups,
+        favoriteSet
       ),
     }))
 }
@@ -183,15 +197,19 @@ const toSortedListItems = (
   group: RepositoryListGroup,
   repositories: ReadonlyArray<Repositoryish>,
   localRepositoryStateLookup: ReadonlyMap<number, ILocalRepositoryState>,
-  groups: Map<string, RepoGroupItem>
+  groups: Map<string, RepoGroupItem>,
+  favoriteSet: ReadonlySet<number>
 ): IRepositoryListItem[] => {
   const groupNames = new Map<string, number>()
   const allNames = new Map<string, number>()
 
   for (const groupItem of groups.values()) {
-    // All items in the recent group are by definition present in another
-    // group and therefore we don't want to count them.
-    if (groupItem.group.kind === 'recent') {
+    // All items in the favorites/recent groups are by definition present in
+    // another group and therefore we don't want to count them.
+    if (
+      groupItem.group.kind === 'recent' ||
+      groupItem.group.kind === 'favorites'
+    ) {
       continue
     }
 
@@ -213,20 +231,16 @@ const toSortedListItems = (
         id: r.id.toString(),
         repository: r,
         needsDisambiguation:
-          // If the repository is in the enterprise group and has a duplicate
-          // name in the group, we need to disambiguate it. We don't have to
-          // disambiguate repositories in the 'dotcom' group because they are
-          // already grouped by owner. If the repository is in the 'recent'
-          // group and has a duplicate name in any group, we need to
-          // disambiguate it.
           ((groupNames.get(title) ?? 0) > 1 && group.kind === 'enterprise') ||
-          ((allNames.get(title) ?? 0) > 1 && group.kind === 'recent'),
+          ((allNames.get(title) ?? 0) > 1 &&
+            (group.kind === 'recent' || group.kind === 'favorites')),
         aheadBehind: repoState?.aheadBehind ?? null,
         changedFilesCount: repoState?.changedFilesCount ?? 0,
         lastStatusAt: repoState?.lastStatusAt ?? null,
         lastFetchAt: repoState?.lastFetchAt ?? null,
         lastSyncError: repoState?.lastSyncError ?? null,
         storageLane: repoState?.storageLane ?? 'local',
+        isFavorite: r instanceof Repository && favoriteSet.has(r.id),
       }
     })
     .sort(({ repository: x }, { repository: y }) =>

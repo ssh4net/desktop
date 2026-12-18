@@ -470,6 +470,13 @@ export class App extends React.Component<IAppProps, IAppState> {
         return this.showCreateWorktree()
       case 'remove-repository':
         return this.removeRepository(this.getRepository())
+      case 'toggle-favorite-repository': {
+        const repo = this.getRepository()
+        if (repo instanceof Repository) {
+          this.props.dispatcher.toggleFavoriteRepository(repo)
+        }
+        return
+      }
       case 'create-repository':
         return this.showCreateRepository()
       case 'rename-branch':
@@ -3415,6 +3422,7 @@ export class App extends React.Component<IAppProps, IAppState> {
         onSelectionChanged={this.onSelectionChanged}
         repositories={repositories}
         recentRepositories={this.state.recentRepositories}
+        favoriteRepositories={this.state.favoriteRepositories}
         localRepositoryStateLookup={this.state.localRepositoryStateLookup}
         askForConfirmationOnRemoveRepository={
           this.state.askForConfirmationOnRepositoryRemoval

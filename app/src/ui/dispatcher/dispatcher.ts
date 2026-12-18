@@ -3190,6 +3190,10 @@ export class Dispatcher {
     return this.appStore._reclassifyAllRepositories()
   }
 
+  public toggleFavoriteRepository(repository: Repository) {
+    this.appStore._toggleFavoriteRepository(repository)
+  }
+
   public setCommitSpellcheckEnabled(commitSpellcheckEnabled: boolean) {
     this.appStore._setCommitSpellcheckEnabled(commitSpellcheckEnabled)
   }

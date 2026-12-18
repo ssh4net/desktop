@@ -86,6 +86,7 @@ pub fn build_native_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
             &item("push", "Push", Some("CmdOrCtrl+P"))?,
             &item("pull", "Pull", Some("CmdOrCtrl+Shift+P"))?,
             &item("fetch", "Fetch", Some("CmdOrCtrl+Shift+T"))?,
+            &item("toggle-favorite-repository", "Add/Remove Favorite", None)?,
             &item("remove-repository", "Remove…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item(

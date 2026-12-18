@@ -135,6 +135,7 @@ const allMenuIds: ReadonlyArray<MenuIDs> = [
   'open-in-copilot-app',
   'open-with-external-editor',
   'remove-repository',
+  'toggle-favorite-repository',
   'new-repository',
   'add-local-repository',
   'clone-repository',
@@ -242,6 +243,7 @@ function getRepositoryMenuBuilder(state: IAppState): MenuStateBuilder {
     'branch',
     'repository',
     'remove-repository',
+    'toggle-favorite-repository',
     'open-in-shell',
     'open-working-directory',
     'show-repository-settings',
@@ -362,6 +364,7 @@ function getRepositoryMenuBuilder(state: IAppState): MenuStateBuilder {
         menuStateBuilder.enable('view-repository-on-github')
       }
       menuStateBuilder.enable('remove-repository')
+      menuStateBuilder.enable('toggle-favorite-repository')
     }
 
     menuStateBuilder.disable('create-branch')
