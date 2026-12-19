@@ -1,7 +1,7 @@
 import * as React from 'react'
 import * as Path from 'path'
 import { Dispatcher } from '../dispatcher'
-import { addSafeDirectory, getRepositoryType } from '../../lib/git'
+import { getRepositoryType, RepositoryType } from '../../lib/git'
 import { Button } from '../lib/button'
 import { TextBox } from '../lib/text-box'
 import { Row } from '../lib/row'
@@ -42,7 +42,8 @@ interface IAddExistingRepositoryState {
   readonly isRepositoryBare: boolean
   readonly isRepositoryUnsafe: boolean
   readonly repositoryUnsafePath?: string
-  readonly isTrustingRepository: boolean
+  readonly didDeclineTrust: boolean
+  readonly isValidating: boolean
 }
 
 /** The component for adding an existing local repository. */
@@ -51,6 +52,7 @@ export class AddExistingRepository extends React.Component<
   IAddExistingRepositoryState
 > {
   private pathTextBoxRef = React.createRef<TextBox>()
+  private isMountedComponent = false
 
   public constructor(props: IAddExistingRepositoryProps) {
     super(props)
@@ -62,60 +64,124 @@ export class AddExistingRepository extends React.Component<
       showNonGitRepositoryWarning: false,
       isRepositoryBare: false,
       isRepositoryUnsafe: false,
-      isTrustingRepository: false,
+      didDeclineTrust: false,
+      isValidating: false,
     }
   }
 
-  private onTrustDirectory = async () => {
-    this.setState({ isTrustingRepository: true })
+  public componentDidMount() {
+    this.isMountedComponent = true
+    if (this.state.path.length > 0) {
+      void this.validateAndPromptIfUnsafe(this.state.path)
+    }
+  }
+
+  public componentWillUnmount() {
+    this.isMountedComponent = false
+  }
+
+  private openTrustRepositoryDialog(unsafePath: string, originalPath: string) {
+    this.props.dispatcher.showPopup({
+      type: PopupType.TrustRepository,
+      path: unsafePath,
+      actionLabel: __DARWIN__
+        ? 'Trust & Add Repository'
+        : 'Trust & add repository',
+      onTrust: async () => {
+        const type = await this.validatePath(originalPath)
+        if (type !== null && type.kind === 'regular') {
+          await this.completeAddRepository(originalPath)
+        }
+      },
+      onDecline: () => {
+        if (!this.isMountedComponent) {
+          return
+        }
+        this.setState(state =>
+          state.path === originalPath ? { didDeclineTrust: true } : null
+        )
+      },
+    })
+  }
+
+  private onReviewUntrustedDirectory = () => {
     const { repositoryUnsafePath, path } = this.state
-    try {
-      if (repositoryUnsafePath) {
-        await addSafeDirectory(repositoryUnsafePath)
-      }
-      await this.validatePath(path)
-    } catch (error) {
-      this.props.dispatcher.postError(error)
-    } finally {
-      this.setState({ isTrustingRepository: false })
+    if (repositoryUnsafePath !== undefined) {
+      this.openTrustRepositoryDialog(repositoryUnsafePath, path)
     }
   }
 
-  private async updatePath(path: string) {
-    this.setState({ path })
+  private updatePath(path: string) {
+    this.setState({ path, didDeclineTrust: false })
   }
 
-  private async validatePath(path: string): Promise<boolean> {
+  private async validatePath(path: string): Promise<RepositoryType | null> {
     const repositoryPath = this.unquotePath(path)
 
     if (repositoryPath.length === 0) {
-      this.setState({
-        isRepositoryBare: false,
-        showNonGitRepositoryWarning: false,
-      })
-      return false
+      if (this.isMountedComponent) {
+        this.setState({
+          isRepositoryBare: false,
+          isRepositoryUnsafe: false,
+          repositoryUnsafePath: undefined,
+          showNonGitRepositoryWarning: false,
+          didDeclineTrust: false,
+        })
+      }
+      return null
     }
 
-    const type = await getRepositoryType(repositoryPath)
+    if (this.isMountedComponent) {
+      this.setState({ isValidating: true })
+    }
 
-    const isRepository = type.kind !== 'missing' && type.kind !== 'unsafe'
-    const isRepositoryUnsafe = type.kind === 'unsafe'
-    const isRepositoryBare = type.kind === 'bare'
-    const showNonGitRepositoryWarning = !isRepository || isRepositoryBare
-    const repositoryUnsafePath = type.kind === 'unsafe' ? type.path : undefined
+    try {
+      const type = await getRepositoryType(repositoryPath)
 
-    this.setState(state =>
-      path === state.path
-        ? {
-            isRepositoryBare,
-            isRepositoryUnsafe,
-            showNonGitRepositoryWarning,
-            repositoryUnsafePath,
-          }
-        : null
-    )
+      const isRepository = type.kind !== 'missing' && type.kind !== 'unsafe'
+      const isRepositoryUnsafe = type.kind === 'unsafe'
+      const isRepositoryBare = type.kind === 'bare'
+      const showNonGitRepositoryWarning = !isRepository || isRepositoryBare
+      const repositoryUnsafePath =
+        type.kind === 'unsafe' ? type.path : undefined
 
-    return path.length > 0 && isRepository && !isRepositoryBare
+      if (this.isMountedComponent) {
+        this.setState(state =>
+          path === state.path
+            ? {
+                isRepositoryBare,
+                isRepositoryUnsafe,
+                showNonGitRepositoryWarning,
+                repositoryUnsafePath,
+                didDeclineTrust: isRepositoryUnsafe
+                  ? state.didDeclineTrust
+                  : false,
+              }
+            : null
+        )
+      }
+
+      return type
+    } catch (error) {
+      log.error('Unable to validate repository path', error)
+      this.props.dispatcher.postError(error)
+      return null
+    } finally {
+      if (this.isMountedComponent) {
+        this.setState({ isValidating: false })
+      }
+    }
+  }
+
+  private async validateAndPromptIfUnsafe(path: string) {
+    const type = await this.validatePath(path)
+    if (
+      this.isMountedComponent &&
+      this.state.path === path &&
+      type?.kind === 'unsafe'
+    ) {
+      this.openTrustRepositoryDialog(type.path, path)
+    }
   }
 
   private buildBareRepositoryError() {
@@ -134,7 +200,7 @@ export class AddExistingRepository extends React.Component<
   }
 
   private buildRepositoryUnsafeError() {
-    const { repositoryUnsafePath, path } = this.state
+    const { repositoryUnsafePath, path, didDeclineTrust } = this.state
     if (
       !this.state.path.length ||
       !this.state.showNonGitRepositoryWarning ||
@@ -152,6 +218,9 @@ export class AddExistingRepository extends React.Component<
     const displayedMessage = (
       <>
         <p>
+          {didDeclineTrust
+            ? 'You declined to add a Git trust exception for this directory. '
+            : null}
           The Git repository
           {repositoryUnsafePath !== convertedPath && (
             <>
@@ -159,23 +228,21 @@ export class AddExistingRepository extends React.Component<
               <Ref>{repositoryUnsafePath}</Ref>
             </>
           )}{' '}
-          appears to be owned by another user on your machine. Adding untrusted
-          repositories may automatically execute files in the repository.
+          is flagged by Git as untrusted (different owner or network/NAS share)
+          and cannot be opened until an exception is added.
         </p>
-        <p>
-          If you trust the owner of the directory you can
-          <LinkButton onClick={this.onTrustDirectory}>
-            {' '}
-            add an exception for this directory
-          </LinkButton>{' '}
-          in order to continue.
-        </p>
+        <div className="untrusted-directory-actions">
+          <Button onClick={this.onReviewUntrustedDirectory}>
+            {__DARWIN__
+              ? 'Review & Trust Directory…'
+              : 'Review & trust directory…'}
+          </Button>
+        </div>
       </>
     )
 
-    const screenReaderMessage = `The Git repository appears to be owned by another user on your machine.
-      Adding untrusted repositories may automatically execute files in the repository.
-      If you trust the owner of the directory you can add an exception for this directory in order to continue.`
+    const screenReaderMessage =
+      'This Git repository is flagged by Git as untrusted (different owner or network/NAS share) and cannot be opened until an exception is added. Use Review and trust directory to confirm or decline.'
 
     return { screenReaderMessage, displayedMessage }
   }
@@ -233,7 +300,7 @@ export class AddExistingRepository extends React.Component<
         title={__DARWIN__ ? 'Add Local Repository' : 'Add local repository'}
         onSubmit={this.addRepository}
         onDismissed={this.props.onDismissed}
-        loading={this.state.isTrustingRepository}
+        loading={this.state.isValidating}
       >
         <DialogContent>
           <Row>
@@ -253,6 +320,7 @@ export class AddExistingRepository extends React.Component<
         <DialogFooter>
           <OkCancelButtonGroup
             okButtonText={__DARWIN__ ? 'Add Repository' : 'Add repository'}
+            okButtonDisabled={this.state.isValidating}
           />
         </DialogFooter>
       </Dialog>
@@ -275,6 +343,7 @@ export class AddExistingRepository extends React.Component<
     }
 
     this.updatePath(path)
+    void this.validateAndPromptIfUnsafe(path)
   }
 
   private resolvedPath(path: string): string {
@@ -285,15 +354,7 @@ export class AddExistingRepository extends React.Component<
     return path.startsWith('"') && path.endsWith('"') ? path.slice(1, -1) : path
   }
 
-  private addRepository = async () => {
-    const { path } = this.state
-    const isValidPath = await this.validatePath(path)
-
-    if (!isValidPath) {
-      this.pathTextBoxRef.current?.focus()
-      return
-    }
-
+  private async completeAddRepository(path: string) {
     this.props.onDismissed()
     const { dispatcher } = this.props
 
@@ -305,6 +366,23 @@ export class AddExistingRepository extends React.Component<
       dispatcher.selectRepository(repositories[0])
       dispatcher.recordAddExistingRepository()
     }
+  }
+
+  private addRepository = async () => {
+    const { path } = this.state
+    const type = await this.validatePath(path)
+
+    if (type?.kind === 'unsafe') {
+      this.openTrustRepositoryDialog(type.path, path)
+      return
+    }
+
+    if (type === null || type.kind !== 'regular') {
+      this.pathTextBoxRef.current?.focus()
+      return
+    }
+
+    await this.completeAddRepository(path)
   }
 
   private onCreateRepositoryClicked = () => {

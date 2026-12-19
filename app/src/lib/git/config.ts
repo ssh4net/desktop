@@ -209,30 +209,75 @@ export async function addGlobalConfigValue(
 }
 
 /**
+ * Format an already-resolved directory path as the value Git expects for
+ * `safe.directory` (forward slashes on Windows, `%(prefix)/` prefix for UNC
+ * paths).
+ */
+export function formatSafeDirectoryValue(path: string): string {
+  let formatted = __WIN32__ ? path.replaceAll('\\', '/') : path
+  if (formatted.length > 1 && formatted.endsWith('/')) {
+    if (!(__WIN32__ && /^[a-zA-Z]:\/$/.test(formatted))) {
+      formatted = formatted.replace(/\/+$/, '')
+    }
+  }
+
+  // UNC-paths on Windows need to be prefixed with `%(prefix)/`, see
+  // https://github.com/git-for-windows/git/commit/e394a16023cbb62784e380f70ad8a833fb960d68
+  if (__WIN32__ && formatted[0] === '/') {
+    formatted = `%(prefix)/${formatted}`
+  }
+
+  return formatted
+}
+
+/**
  * Adds an existing absolute directory to `safe.directory` if it's not already
  * present, allowing Git to use that directory when it belongs to another user.
  *
  * Resolves the canonical path and rejects values that Git would interpret as
- * an exception for multiple directories.
+ * an exception for multiple directories. On Windows mapped drives whose
+ * canonical target is a UNC share or different drive, preserves the mapped
+ * drive path so Git matches the repository path it reported.
  */
 export async function addSafeDirectory(path: string) {
   if (!isAbsolute(path)) {
     throw new Error('A directory exception requires an absolute path.')
   }
 
-  path = await realpath(path)
-  path = __WIN32__ ? path.replaceAll('\\', '/') : path
-  if (path.endsWith('/*')) {
+  const canonicalPath = await realpath(path)
+  const canonicalGitPath = __WIN32__
+    ? canonicalPath.replaceAll('\\', '/')
+    : canonicalPath
+  if (canonicalGitPath.endsWith('/*')) {
     throw new Error('A directory exception must refer to a single directory.')
   }
 
-  // UNC-paths on Windows need to be prefixed with `%(prefix)/`, see
-  // https://github.com/git-for-windows/git/commit/e394a16023cbb62784e380f70ad8a833fb960d68
-  if (__WIN32__ && path[0] === '/') {
-    path = `%(prefix)/${path}`
+  let targetPath = canonicalGitPath
+
+  if (__WIN32__) {
+    const normalizedInput = resolve(path).replaceAll('\\', '/')
+    const inputDrive = /^([a-zA-Z]:)\//.exec(normalizedInput)?.[1]
+    const canonicalDrive = /^([a-zA-Z]:)\//.exec(canonicalGitPath)?.[1]
+    if (
+      inputDrive !== undefined &&
+      (canonicalDrive === undefined ||
+        inputDrive.toLowerCase() !== canonicalDrive.toLowerCase())
+    ) {
+      if (normalizedInput.endsWith('/*')) {
+        throw new Error(
+          'A directory exception must refer to a single directory.'
+        )
+      }
+      targetPath = normalizedInput
+    }
   }
 
-  await addGlobalConfigValueIfMissing('safe.directory', path)
+  const configValue = formatSafeDirectoryValue(targetPath)
+  if (configValue.endsWith('/*')) {
+    throw new Error('A directory exception must refer to a single directory.')
+  }
+
+  await addGlobalConfigValueIfMissing('safe.directory', configValue)
 }
 
 /** Set the global config value by name. */

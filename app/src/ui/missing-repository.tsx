@@ -3,13 +3,13 @@ import * as React from 'react'
 import { UiView } from './ui-view'
 import { Dispatcher } from './dispatcher'
 import { Repository } from '../models/repository'
+import { PopupType } from '../models/popup'
 
 import { Button } from './lib/button'
 import { Row } from './lib/row'
 import { LinkButton } from './lib/link-button'
-import { addSafeDirectory, getRepositoryType } from '../lib/git'
+import { getRepositoryType } from '../lib/git'
 import { Ref } from './lib/ref'
-import { Loading } from './lib/loading'
 
 interface IMissingRepositoryProps {
   readonly dispatcher: Dispatcher
@@ -19,7 +19,6 @@ interface IMissingRepositoryProps {
 interface IMissingRepositoryState {
   readonly isPathUnsafe: boolean
   readonly unsafePath?: string
-  readonly isTrustingPath: boolean
 }
 
 /** The view displayed when a repository is missing. */
@@ -29,27 +28,33 @@ export class MissingRepository extends React.Component<
 > {
   public constructor(props: IMissingRepositoryProps) {
     super(props)
-    this.state = { isPathUnsafe: false, isTrustingPath: false }
+    this.state = { isPathUnsafe: false }
   }
 
-  private onTrustDirectory = async () => {
-    this.setState({ isTrustingPath: true })
+  private onTrustDirectory = () => {
     const { unsafePath } = this.state
-    const { repository } = this.props
-
-    try {
-      if (unsafePath) {
-        await addSafeDirectory(unsafePath)
-        const type = await getRepositoryType(repository.path)
-        if (type.kind !== 'unsafe') {
-          this.checkAgain()
-        }
-      }
-    } catch (error) {
-      this.props.dispatcher.postError(error)
-    } finally {
-      this.setState({ isTrustingPath: false })
+    const { repository, dispatcher } = this.props
+    if (unsafePath === undefined) {
+      return
     }
+
+    dispatcher.showPopup({
+      type: PopupType.TrustRepository,
+      path: unsafePath,
+      actionLabel: __DARWIN__
+        ? 'Trust & Open Repository'
+        : 'Trust & open repository',
+      onTrust: async () => {
+        try {
+          const type = await getRepositoryType(repository.path)
+          if (type.kind !== 'unsafe') {
+            this.checkAgain()
+          }
+        } catch (error) {
+          dispatcher.postError(error)
+        }
+      },
+    })
   }
 
   public async componentDidMount() {
@@ -64,12 +69,16 @@ export class MissingRepository extends React.Component<
 
   private updateUnsafePathState = async () => {
     const { path } = this.props.repository
-    const type = await getRepositoryType(path)
-    if (path === this.props.repository.path) {
-      this.setState({
-        isPathUnsafe: type.kind === 'unsafe',
-        unsafePath: type.kind === 'unsafe' ? type.path : undefined,
-      })
+    try {
+      const type = await getRepositoryType(path)
+      if (path === this.props.repository.path) {
+        this.setState({
+          isPathUnsafe: type.kind === 'unsafe',
+          unsafePath: type.kind === 'unsafe' ? type.path : undefined,
+        })
+      }
+    } catch (error) {
+      log.error('Unable to inspect repository ownership state', error)
     }
   }
 
@@ -97,10 +106,10 @@ export class MissingRepository extends React.Component<
           key="trustDirectory"
           onClick={this.onTrustDirectory}
           type="submit"
-          disabled={this.state.isTrustingPath}
         >
-          {this.state.isTrustingPath && <Loading />}
-          {__DARWIN__ ? 'Trust Repository' : 'Trust repository'}
+          {__DARWIN__
+            ? 'Review & Trust Repository…'
+            : 'Review & trust repository…'}
         </Button>
       )
     }

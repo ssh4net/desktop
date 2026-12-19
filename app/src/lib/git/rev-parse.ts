@@ -58,27 +58,63 @@ export async function getRepositoryType(path: string): Promise<RepositoryType> {
 
     // Trace output may precede the diagnostic. Match at line boundaries,
     // including the first line, without splitting paths containing newlines.
-    const stderr = `\n${result.stderr}`
+    const stderr = `\n${result.stderr.replaceAll('\r\n', '\n')}`
     const ownershipDiagnostic =
       '\nfatal: detected dubious ownership in repository at '
     if (stderr.includes(ownershipDiagnostic)) {
       // Derive candidates from the filesystem, not diagnostic text, since
       // directory names can themselves contain quotes and newlines.
-      let candidate = await realpath(path)
-      for (;;) {
-        const gitPath = __WIN32__ ? candidate.replaceAll('\\', '/') : candidate
-        if (stderr.includes(`${ownershipDiagnostic}'${gitPath}'\n`)) {
-          return { kind: 'unsafe', path: gitPath }
-        }
-
-        const parent = dirname(candidate)
-        if (parent === candidate) {
-          throw new Error(
-            'Unable to determine the repository directory for the ownership exception.'
-          )
-        }
-        candidate = parent
+      // On Windows, mapped network drives (e.g. W:\...) canonicalize to UNC
+      // paths (\\server\share\...) while Git may report either the mapped
+      // drive path or the UNC path, so check ancestors of both canonical and
+      // resolved paths.
+      const startingPaths = new Array<string>()
+      try {
+        startingPaths.push(await realpath(path))
+      } catch {
+        // Fall back to resolved path below if canonicalization fails on a
+        // virtual or network filesystem.
       }
+      const resolvedPath = resolve(path)
+      if (!startingPaths.includes(resolvedPath)) {
+        startingPaths.push(resolvedPath)
+      }
+
+      const stderrLower = __WIN32__ ? stderr.toLowerCase() : ''
+
+      for (const start of startingPaths) {
+        let candidate = start
+        for (;;) {
+          const gitPath = __WIN32__
+            ? candidate.replaceAll('\\', '/')
+            : candidate
+          const needle = `${ownershipDiagnostic}'${gitPath}'\n`
+          if (stderr.includes(needle)) {
+            return { kind: 'unsafe', path: gitPath }
+          }
+          if (__WIN32__) {
+            const lowerIdx = stderrLower.indexOf(needle.toLowerCase())
+            if (lowerIdx !== -1) {
+              const pathStart = lowerIdx + ownershipDiagnostic.length + 1
+              const matchedPath = stderr.slice(
+                pathStart,
+                pathStart + gitPath.length
+              )
+              return { kind: 'unsafe', path: matchedPath }
+            }
+          }
+
+          const parent = dirname(candidate)
+          if (parent === candidate) {
+            break
+          }
+          candidate = parent
+        }
+      }
+
+      throw new Error(
+        'Unable to determine the repository directory for the ownership exception.'
+      )
     }
 
     return { kind: 'missing' }

@@ -82,7 +82,11 @@ import { ConfirmAccountSignOut } from './repository-account/confirm-account-sign
 import { ManageAccountRepositoriesDialog } from './repository-account/manage-account-repositories-dialog'
 import { AppError } from './app-error'
 import { MissingRepository } from './missing-repository'
-import { AddExistingRepository, CreateRepository } from './add-repository'
+import {
+  AddExistingRepository,
+  CreateRepository,
+  TrustRepositoryDialog,
+} from './add-repository'
 import { CloneRepository } from './clone-repository'
 import { CreateBranch } from './create-branch'
 import { SignIn } from './sign-in'
@@ -3075,6 +3079,19 @@ export class App extends React.Component<IAppProps, IAppState> {
             key="sync-activity"
             appStore={this.props.appStore}
             dispatcher={this.props.dispatcher}
+            onDismissed={onPopupDismissedFn}
+          />
+        )
+      }
+      case PopupType.TrustRepository: {
+        return (
+          <TrustRepositoryDialog
+            key="trust-repository"
+            path={popup.path}
+            dispatcher={this.props.dispatcher}
+            onTrust={popup.onTrust}
+            onDecline={popup.onDecline}
+            actionLabel={popup.actionLabel}
             onDismissed={onPopupDismissedFn}
           />
         )

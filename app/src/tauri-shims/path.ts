@@ -183,13 +183,20 @@ function makeWin32() {
   }
 
   function normalize(p: string): string {
+    const s = toSlash(p)
+    const uncMatch = /^(\/\/[^/]+\/[^/]+)(\/.*)?$/.exec(s)
+    if (uncMatch) {
+      const root = uncMatch[1]
+      const rest = uncMatch[2] || '/'
+      return toBackslash(root + posixRef.normalize(rest))
+    }
     const driveMatch = /^([a-zA-Z]:)(.*)$/.exec(p)
     if (driveMatch) {
       return (
         driveMatch[1] + toBackslash(posixRef.normalize(toSlash(driveMatch[2])))
       )
     }
-    return toBackslash(posixRef.normalize(toSlash(p)))
+    return toBackslash(posixRef.normalize(s))
   }
 
   function join(...paths: string[]): string {
@@ -271,7 +278,34 @@ function makeWin32() {
   }
 
   function dirname(p: string): string {
-    return toBackslash(posixRef.dirname(toSlash(p)))
+    if (!p) {
+      return '.'
+    }
+    const s = toSlash(p)
+    const uncMatch = /^(\/\/[^/]+\/[^/]+)(\/.*)?$/.exec(s)
+    if (uncMatch) {
+      const root = uncMatch[1]
+      const rest = uncMatch[2] || ''
+      if (!rest || rest === '/') {
+        return toBackslash(root + (rest ? '/' : ''))
+      }
+      const restDir = posixRef.dirname(rest)
+      return toBackslash(root + (restDir === '/' ? '/' : restDir))
+    }
+    const driveMatch = /^([a-zA-Z]:)(\/.*)?$/.exec(s)
+    if (driveMatch) {
+      const drive = driveMatch[1]
+      const rest = driveMatch[2] || ''
+      if (!rest) {
+        return drive
+      }
+      if (rest === '/') {
+        return `${drive}\\`
+      }
+      const restDir = posixRef.dirname(rest)
+      return toBackslash(drive + restDir)
+    }
+    return toBackslash(posixRef.dirname(s))
   }
 
   function basename(p: string, ext?: string): string {

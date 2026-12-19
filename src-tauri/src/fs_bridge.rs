@@ -496,12 +496,32 @@ pub async fn fs_symlink(target: String, path: String) -> Result<(), FsError> {
     .map_err(|e| FsError::invalid(format!("Task join error: {e}")))?
 }
 
+/// Strip Windows verbatim/extended-length prefixes (`\\?\` and `\\?\UNC\`)
+/// returned by `std::fs::canonicalize` so callers receive standard paths
+/// matching Node's `fs.realpath` and Git for Windows diagnostics.
+fn strip_windows_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        if rest.len() >= 4
+            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"UNC")
+            && rest.as_bytes()[3] == b'\\'
+        {
+            return format!(r"\\{}", &rest[4..]);
+        }
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return rest.to_string();
+        }
+    }
+    path.to_string()
+}
+
 #[tauri::command]
 pub async fn fs_realpath(path: String) -> Result<String, FsError> {
     let path = resolve_virtual_path(&path);
     tauri::async_runtime::spawn_blocking(move || {
         let canon = fs::canonicalize(&path).map_err(|e| FsError::from_io(e, &path))?;
-        Ok(canon.to_string_lossy().into_owned())
+        let text = canon.to_string_lossy();
+        Ok(strip_windows_verbatim_prefix(&text))
     })
     .await
     .map_err(|e| FsError::invalid(format!("Task join error: {e}")))?
@@ -537,4 +557,46 @@ pub async fn fs_paths_exist(paths: Vec<String>) -> Result<Vec<bool>, FsError> {
     })
     .await
     .map_err(|e| FsError::invalid(format!("Task join error: {e}")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_windows_verbatim_prefix;
+
+    #[test]
+    fn strips_windows_drive_verbatim_prefix() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\W:\VisualStudio\Highway\highway.git"),
+            r"W:\VisualStudio\Highway\highway.git"
+        );
+        assert_eq!(strip_windows_verbatim_prefix(r"\\?\c:\repo"), r"c:\repo");
+    }
+
+    #[test]
+    fn strips_windows_unc_verbatim_prefix() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\nas\share\VisualStudio\Highway\highway.git"),
+            r"\\nas\share\VisualStudio\Highway\highway.git"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\unc\server\share\repo"),
+            r"\\server\share\repo"
+        );
+    }
+
+    #[test]
+    fn preserves_non_verbatim_and_volume_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"W:\VisualStudio\Highway\highway.git"),
+            r"W:\VisualStudio\Highway\highway.git"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/mnt/nas/repo"),
+            "/mnt/nas/repo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\Volume{1234}\repo"),
+            r"\\?\Volume{1234}\repo"
+        );
+    }
 }

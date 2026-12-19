@@ -1,0 +1,37 @@
+#trust-repository-dialog {
+  width: 520px;
+
+  p {
+    margin-top: 0;
+    line-height: 1.45;
+  }
+
+  .trust-repository-command-box {
+    margin-top: var(--spacing);
+    padding: var(--spacing-half) var(--spacing);
+    border: var(--base-border);
+    border-radius: var(--border-radius);
+    background-color: var(--box-alt-background-color);
+  }
+
+  .trust-repository-command-label {
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary-color);
+    margin-bottom: var(--spacing-third);
+  }
+
+  .trust-repository-command {
+    margin: 0;
+    font-family: var(--font-family-monospace);
+    font-size: var(--font-size-sm);
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: text;
+  }
+}
+
+#add-existing-repository {
+  .untrusted-directory-actions {
+    margin-top: var(--spacing-half);
+  }
+}

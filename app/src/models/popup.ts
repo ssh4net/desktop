@@ -129,6 +129,7 @@ export enum PopupType {
   CopilotConflictResolutionAlwaysNudge = 'CopilotConflictResolutionAlwaysNudge',
   DeleteWorktreeFailed = 'DeleteWorktreeFailed',
   SyncActivity = 'SyncActivity',
+  TrustRepository = 'TrustRepository',
 }
 
 interface IBasePopup {
@@ -581,4 +582,11 @@ export type PopupDetail =
       options: IDeleteWorktreeOptions
     }
   | { type: PopupType.SyncActivity }
+  | {
+      type: PopupType.TrustRepository
+      path: string
+      onTrust: () => void | Promise<void>
+      onDecline?: () => void
+      actionLabel?: string
+    }
 export type Popup = IBasePopup & PopupDetail
